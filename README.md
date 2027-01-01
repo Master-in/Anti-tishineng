@@ -49,4 +49,4 @@ release 版本由 GitHub Actions（`.github/workflows/release.yml`）用 release
 
 ## License
 
-[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) — 官方许可文本来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)（`versions/MITNC-1.0/LICENSE`）。
