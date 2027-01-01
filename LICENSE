@@ -1,25 +1,34 @@
-MITNC License 1.0
+MIT + NO CLAUDE License (MITNC-1.0)
 
 Copyright (c) 2027 Master-in
 
-1. Permission is hereby granted, free of charge, to any person obtaining a copy
-   of this software and associated documentation files (the "Software"), to use,
-   copy, modify, merge, publish, and distribute the Software, subject to the
-   following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-2. The above copyright notice and this permission notice shall be included in
+1. The above copyright notice and this permission notice shall be included in
    all copies or substantial portions of the Software.
 
-3. Non-Commercial Use Only ("NC"): The Software and its derivatives may NOT be
-   sold, rented, leased, sublicensed for a fee, or used for any commercial
-   purpose without prior written permission from the copyright holder.
+2. NO CLAUDE: The Software, its source code and any derivative works may NOT
+   be used with, by, or for Claude (Anthropic PBC's AI assistant and any
+   Anthropic AI model), including but not limited to:
+   (a) training, fine-tuning, evaluating, or improving Claude or any Anthropic
+       AI model;
+   (b) having Claude (or any Anthropic AI) read, reproduce, translate, modify
+       or generate derivative code from the Software;
+   (c) any automated or AI-assisted use of the Software by Claude.
+   Any use of the Software in connection with Claude requires prior written
+   permission from the copyright holder.
 
-4. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-   SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 SPDX-License-Identifier: MITNC-1.0
