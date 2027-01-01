@@ -13,3 +13,4 @@ app/build/
 *.pcap
 *.zip
 tmp_classes/
+keystore/release.keystore

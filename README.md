@@ -21,3 +21,14 @@ gradlew assembleDebug
 ## License
 
 [MITNC License 1.0](LICENSE)（MIT + Non-Commercial）
+
+## Release 构建（GitHub Actions）
+
+`.github/workflows/release.yml` 在推送 `v*` tag 或手动触发时，用 release keystore 签名执行 `assembleRelease`，产出 `app-release.apk` 并发布到 GitHub Releases。
+
+所需 Secrets：
+
+- `RELEASE_KEYSTORE_BASE64`：`keystore/release.keystore` 的 base64
+- `RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`：签名口令
+
+> 注意：`libtsnsecret.so` 内嵌的签名校验 MD5 已改为 release 证书（`BB:14:AF:0B:DA:6E:DD:2F:45:A6:21:0E:13:2D:CC:F3`），只有 release key 签名的 APK 才能通过 native 校验。

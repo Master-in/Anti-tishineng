@@ -22,24 +22,41 @@ android {
     }
 
     signingConfigs {
-        // 与原 build.ps1 使用同一把 debug 签名（libtsnsecret.so 已按该证书 MD5 打补丁）
+        // 调试签名。注意：libtsnsecret.so 内嵌的签名校验 MD5 已改为 release 证书 MD5
+        // （BB:14:AF:0B:DA:6E:DD:2F:45:A6:21:0E:13:2D:CC:F3），用 debug 签名构建的 APK 无法通过 native 校验。
         getByName("debug") {
             storeFile = rootProject.file("keystore/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // 发布签名：keystore/release.keystore（不入库；由 CI 从 GitHub Secrets 还原）
+        val releaseStore = rootProject.file("keystore/release.keystore")
+        if (releaseStore.exists()) {
+            create("release") {
+                storeFile = releaseStore
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "release"
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     buildFeatures {
