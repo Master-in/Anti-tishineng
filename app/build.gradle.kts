@@ -13,11 +13,11 @@ android {
         applicationId = "com.anti.tishineng"
         minSdk = 33
         targetSdk = 30
-        versionCode = 20271
-        versionName = "2.0.27.1"
+        versionCode = 30000
+        versionName = "3.0.0"
         ndk {
+            // 现代设备均为 64 位；去掉 armeabi-v7a 可省约 9.7MB
             abiFilters.add("arm64-v8a")
-            abiFilters.add("armeabi-v7a")
         }
     }
 
@@ -44,7 +44,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -83,8 +88,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 

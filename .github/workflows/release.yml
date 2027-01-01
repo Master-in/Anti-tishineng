@@ -6,7 +6,7 @@ on:
       tag:
         description: "Release tag (e.g. v2.0.27.1)"
         required: true
-        default: "v2.0.27.1"
+        default: "v3.0.0"
   push:
     tags:
       - "v*"
@@ -62,7 +62,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: 你跑不过我 ${{ github.event.inputs.tag || github.ref_name }}
+          name: Anti-tishineng ${{ github.event.inputs.tag || github.ref_name }}
           body: |
             体适能第三方客户端 `com.anti.tishineng` 的 release 签名版本。
           files: app/build/outputs/apk/release/*.apk
