@@ -1,0 +1,733 @@
+package com.runcraft.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
+import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.Surface
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ContactsCircle
+import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val Muted = Color(0xFF8C8C92)
+
+@Composable
+private fun primaryButtonColors() = ButtonDefaults.buttonColors(
+    color = MiuixTheme.colorScheme.primary,
+    contentColor = MiuixTheme.colorScheme.onPrimary,
+)
+
+/** 根界面：三页 + Miuix NavigationBar。 */
+@Composable
+fun RunCraftApp(act: MainActivity) {
+    val ui = act.ui
+    HarmonyMiuixTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            // 页面铺满整屏，岛浮在最上层：岛两侧仍然显示页面内容（不再被底栏占位截断）
+            Box(Modifier.fillMaxSize()) {
+                when (ui.tab) {
+                    0 -> RunPage(act)
+                    1 -> AccountPage(act)
+                    else -> SettingsPage(act)
+                }
+                if (ui.reachDialog) ReachDialog(ui)
+                Box(Modifier.align(Alignment.BottomCenter)) {
+                    FloatingNavigationBar {
+                    FloatingNavigationBarItem(
+                        selected = ui.tab == 0,
+                        onClick = { ui.tab = 0 },
+                        icon = MiuixIcons.Symbol.OutdoorSports.toImageVector(),
+                        label = "跑步",
+                    )
+                    FloatingNavigationBarItem(
+                        selected = ui.tab == 1,
+                        onClick = { ui.tab = 1 },
+                        icon = MiuixIcons.Symbol.ContactsCircle.toImageVector(),
+                        label = "账号",
+                    )
+                    FloatingNavigationBarItem(
+                        selected = ui.tab == 2,
+                        onClick = { ui.tab = 2 },
+                        icon = MiuixIcons.Symbol.Settings.toImageVector(),
+                        label = "设置",
+                    )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageTitle(text: String) {
+    Text(
+        text = text,
+        style = MiuixTheme.textStyles.title1,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text = text, style = MiuixTheme.textStyles.title4)
+}
+
+@Composable
+private fun Hint(text: String, modifier: Modifier = Modifier) {
+    Text(text = text, style = MiuixTheme.textStyles.body2, color = Muted, modifier = modifier.padding(top = 6.dp))
+}
+
+/* ============================ 跑步页 ============================ */
+
+@Composable
+private fun RunPage(act: MainActivity) {
+    val ui = act.ui
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+    ) {
+        PageTitle("跑步")
+
+        val key = ui.mapKey.trim()
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(270.dp),
+            cornerRadius = 26.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            if (key.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "未设置高德 Key\n请到「设置」填写后才能显示地图并选点",
+                        fontSize = 13.sp,
+                        color = Muted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                key(ui.mapEpoch) {
+                    val mv = act.mapViewForCompose()
+                    if (mv != null) {
+                        DisposableEffect(Unit) {
+                            onDispose { act.releaseMapForCompose() }
+                        }
+                        AndroidView(factory = { mv }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp)))
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(text = "地图初始化失败", fontSize = 13.sp, color = Muted)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 状态
+        Text(
+            text = ui.runState,
+            style = MiuixTheme.textStyles.body1,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+
+        // 实时进度：时间 / 步数 / 公里（同一框内三行进度条）
+        if (ui.progShow) {
+            ProgressPanel(ui)
+        }
+
+        // 速率
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "速率", style = MiuixTheme.textStyles.body2, color = Muted)
+            Spacer(Modifier.weight(1f))
+            Text(text = ui.speedText, style = MiuixTheme.textStyles.title4)
+        }
+        Slider(
+            value = ui.speedMps,
+            onValueChange = { act.saveSpeed(it.toDouble()) },
+            modifier = Modifier.fillMaxWidth(),
+            valueRange = 0f..10f,
+            steps = 99,
+        )
+
+        // 开始
+        Button(
+            onClick = { act.onStartClick() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            colors = primaryButtonColors(),
+        ) {
+            Text(text = ui.startText, style = MiuixTheme.textStyles.button)
+        }
+
+        // 日志
+        Text(
+            text = ui.runLog,
+            style = MiuixTheme.textStyles.body2,
+            color = Muted,
+            modifier = Modifier.padding(top = 8.dp, bottom = 96.dp),
+        )
+    }
+}
+
+/* ============================ 账号页 ============================ */
+
+@Composable
+private fun AccountPage(act: MainActivity) {
+    val ui = act.ui
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+    ) {
+        PageTitle("账号")
+        val ver = ui.version
+
+        if (!ui.loggedIn) {
+            var user by remember(ui.loggedIn) { mutableStateOf(ui.userNumber) }
+            var pass by remember(ui.loggedIn) { mutableStateOf("") }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                            insideMargin = PaddingValues(16.dp),
+            ) {
+                SectionTitle("登录")
+
+                TextButton(
+                    text = if (ui.schoolName.isEmpty()) "选择学校" else "学校：${ui.schoolName}　（点击更换）",
+                    onClick = { act.openSchoolDialog() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                )
+
+                TextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    label = "账号 / 学号",
+                    singleLine = true,
+                )
+
+                TextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    label = "密码",
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+
+                Button(
+                    onClick = { act.doLogin(user.trim(), pass) },
+                    enabled = !ui.loginBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    colors = primaryButtonColors(),
+                ) {
+                    Text(text = "登录")
+                }
+
+                Text(
+                    text = ui.loginMsg,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        } else {
+            val name = if (ui.userName.isEmpty()) ui.userNumber else ui.userName
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                            insideMargin = PaddingValues(16.dp),
+            ) {
+                SectionTitle("账号信息")
+                Hint(
+                    "学校：${ui.schoolLabel}\n账号：${ui.userNumber}（$name）\nuserId：${ui.userId}\ndeptId：${ui.deptId}",
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (ui.cookieValid) "登录状态：有效" else "登录状态已失效（cookie/token 无效）",
+                        style = MiuixTheme.textStyles.body2,
+                        color = if (ui.cookieValid) Muted else Color(0xFFD32F2F),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!ui.cookieValid) {
+                        TextButton(text = "重新登录", onClick = { act.logout() })
+                    }
+                }
+            }
+
+            // 今日跑步里程进度：今日已跑 / 每日上限（满则显示已达标）
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                insideMargin = PaddingValues(16.dp),
+            ) {
+                SectionTitle("今日跑步里程")
+                Spacer(Modifier.height(8.dp))
+                ProgressRow(
+                    label = "今日已跑",
+                    cur = String.format(Locale.US, "%.3f km", ui.todayRangeKm),
+                    total = String.format(Locale.US, "%.1f km", ui.todayLimitKm),
+                    frac = ui.todayRangeKm / maxOf(0.01f, ui.todayLimitKm),
+                    barColor = MiuixTheme.colorScheme.primary,
+                    trackColor = Color(0xFFE8E8ED),
+                )
+                if (ui.todayReached) {
+                    Text(
+                        text = "今日跑步里程已达标",
+                        style = MiuixTheme.textStyles.title4,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                } else {
+                    Text(
+                        text = String.format(Locale.US, "还差 %.3f km 达标", maxOf(0f, ui.todayLimitKm - ui.todayRangeKm)),
+                        style = MiuixTheme.textStyles.body2,
+                        color = Muted,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                            insideMargin = PaddingValues(16.dp),
+            ) {
+                SectionTitle("服务器记录的有效距离")
+                val statLines = ui.accountText.split("\n")
+                Text(
+                    text = statLines[0],
+                    style = MiuixTheme.textStyles.title2,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                if (statLines.size > 1) {
+                    Text(
+                        text = statLines[1],
+                        style = MiuixTheme.textStyles.body1,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                ) {
+                    Button(
+                        onClick = { act.refreshStats() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("刷新", style = MiuixTheme.textStyles.button) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { act.logout() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("退出登录", style = MiuixTheme.textStyles.button) }
+                }
+            }
+
+            LaunchedEffect(ui.loggedIn) {
+                if (ui.loggedIn) act.refreshStats()
+            }
+        }
+
+        if (ui.schoolDialog) SchoolDialog(act)
+        Spacer(Modifier.height(96.dp))
+    }
+}
+
+@Composable
+private fun SchoolDialog(act: MainActivity) {
+    val ui = act.ui
+    Dialog(onDismissRequest = { ui.schoolDialog = false }) {
+        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text(text = "选择学校", style = MiuixTheme.textStyles.title3)
+                TextField(
+                    value = ui.schoolKeyword,
+                    onValueChange = { ui.schoolKeyword = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    label = "输入学校名称（至少 2 个字）",
+                    singleLine = true,
+                )
+                Text(
+                    text = ui.schoolMsg,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                // 所有学校共用一个可滑动的圆角容器（不是每个学校各自一个按钮框）
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFFF1F1F5),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        ui.schoolResults.forEach { s ->
+                            TextButton(
+                                text = s.name + (if (s.province.isEmpty()) "" else "（${s.province}）"),
+                                onClick = { act.pickSchool(s) },
+                                modifier = Modifier.fillMaxWidth(),
+                                minHeight = 42.dp,
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = Color(0xFF1B1B1F),
+                                ),
+                            )
+                        }
+                    }
+                }
+                Button(
+                    onClick = { act.searchSchool(ui.schoolKeyword) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    colors = primaryButtonColors(),
+                ) {
+                    Text("搜索学校", style = MiuixTheme.textStyles.button)
+                }
+                TextButton(
+                    text = "取消",
+                    onClick = { ui.schoolDialog = false },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/* ============================ 设置页 ============================ */
+
+@Composable
+private fun SettingsPage(act: MainActivity) {
+    val ui = act.ui
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+    ) {
+        PageTitle("设置")
+
+        // 高德 Key
+        var keyText by remember { mutableStateOf(ui.mapKey) }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+                    insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("高德 Key")
+            Hint("填写你申请的 Android 平台高德 Key（需绑定包名 ${act.packageName} 与下面的签名 SHA1）。保存后立即生效。")
+            TextField(
+                value = keyText,
+                onValueChange = { keyText = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "高德 Key",
+                singleLine = true,
+            )
+            Button(
+                onClick = { act.saveMapKey(keyText.trim()) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                colors = primaryButtonColors(),
+            ) {
+                Text("保存 Key", style = MiuixTheme.textStyles.button)
+            }
+            Hint("当前签名 SHA1：" + act.signingSha1())
+        }
+
+        // 跑步类型
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+                    insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("跑步类型")
+            // 类型代码按 0→6 升序（0 自由跑 / 1 阳光跑 / 2 早操跑 / 5 场地锻炼 / 6 定向越野），名称不带数字
+            val types = listOf(0 to "自由跑", 1 to "阳光跑", 2 to "早操跑", 5 to "场地锻炼", 6 to "定向越野")
+            Column(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                types.chunked(2).forEach { pair ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pair.forEach { (code, label) ->
+                            if (ui.runType == code) {
+                                Button(
+                                    onClick = { act.saveRunType(code) },
+                                    modifier = Modifier.weight(1f),
+                                    minHeight = 40.dp,
+                                    colors = primaryButtonColors(),
+                                ) { Text(label, style = MiuixTheme.textStyles.button) }
+                            } else {
+                                TextButton(
+                                    text = label,
+                                    onClick = { act.saveRunType(code) },
+                                    modifier = Modifier.weight(1f),
+                                    minHeight = 40.dp,
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            Text(
+                text = "当前：" + (types.firstOrNull { it.first == ui.runType }?.second ?: "未选择"),
+                style = MiuixTheme.textStyles.body2,
+                color = Muted,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        // 学校服务器（高级）
+        var srv by remember { mutableStateOf(act.session.server) }
+        var code by remember { mutableStateOf(act.session.schoolCode) }
+        var sid by remember { mutableStateOf(act.session.schoolId) }
+        var sname by remember { mutableStateOf(ui.schoolName) }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+                    insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("学校服务器（高级）")
+            Hint("搜索学校返回 601 时，可手动填：服务器地址 school_url（如 https://xxx.boxkj.com/）、schoolCode（请求头 school 与 Basic 用户名）、school_id（数字）、学校名。")
+            TextField(
+                value = srv,
+                onValueChange = { srv = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "服务器地址",
+                singleLine = true,
+            )
+            TextField(
+                value = code,
+                onValueChange = { code = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "schoolCode",
+                singleLine = true,
+            )
+            TextField(
+                value = sid,
+                onValueChange = { sid = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "school_id（数字）",
+                singleLine = true,
+            )
+            TextField(
+                value = sname,
+                onValueChange = { sname = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "学校名",
+                singleLine = true,
+            )
+            Button(
+                onClick = { act.saveSchool(srv, code, sid, sname) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                colors = primaryButtonColors(),
+            ) {
+                Text("保存学校设置", style = MiuixTheme.textStyles.button)
+            }
+        }
+
+        Spacer(Modifier.height(96.dp))
+    }
+}
+
+/* ============================ 跑步进度面板 ============================ */
+
+@Composable
+private fun ProgressPanel(ui: RunUiState) {
+    val barColor = MiuixTheme.colorScheme.primary
+    val trackColor = Color(0xFFE8E8ED)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+        cornerRadius = 20.dp,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            ProgressRow(
+                label = "时间",
+                cur = TrackEngine.formatSportTime(ui.progSec.toLong()),
+                total = TrackEngine.formatSportTime(ui.progSecTotal.toLong()),
+                frac = ui.progSec.toFloat() / maxOf(1, ui.progSecTotal),
+                barColor = barColor, trackColor = trackColor,
+            )
+            Spacer(Modifier.height(10.dp))
+            ProgressRow(
+                label = "步数",
+                cur = ui.progSteps.toString(),
+                total = ui.progStepsTotal.toString(),
+                frac = ui.progSteps.toFloat() / maxOf(1, ui.progStepsTotal),
+                barColor = barColor, trackColor = trackColor,
+            )
+            Spacer(Modifier.height(10.dp))
+            ProgressRow(
+                label = "公里",
+                cur = String.format(Locale.US, "%.3f", ui.progDistM / 1000.0),
+                total = String.format(Locale.US, "%.3f", ui.progDistTotalM / 1000.0),
+                frac = ui.progDistM / maxOf(1f, ui.progDistTotalM),
+                barColor = barColor, trackColor = trackColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProgressRow(label: String, cur: String, total: String, frac: Float, barColor: Color, trackColor: Color) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = label, style = MiuixTheme.textStyles.body1)
+            Text(text = "$cur / $total", style = MiuixTheme.textStyles.body2, color = Muted)
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(trackColor),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(frac.coerceIn(0f, 1f))
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(barColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReachDialog(ui: RunUiState) {
+    Dialog(onDismissRequest = { ui.reachDialog = false }) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            insideMargin = PaddingValues(20.dp),
+        ) {
+            Text(text = "今日跑步里程已达标", style = MiuixTheme.textStyles.title4)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "服务器提示今日里程已达标，今天无需再跑，明天再来吧。",
+                style = MiuixTheme.textStyles.body2,
+                color = Muted,
+            )
+            Button(
+                onClick = { ui.reachDialog = false },
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                colors = primaryButtonColors(),
+            ) { Text("知道了", style = MiuixTheme.textStyles.button) }
+        }
+    }
+}

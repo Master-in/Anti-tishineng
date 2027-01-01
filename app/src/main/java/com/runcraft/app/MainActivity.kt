@@ -1,0 +1,1038 @@
+package com.runcraft.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.core.content.ContextCompat
+import com.amap.api.location.AMapLocationClient
+import com.amap.api.location.AMapLocationClientOption
+import com.amap.api.maps.AMap
+import com.amap.api.maps.CameraUpdateFactory
+import com.amap.api.maps.MapView
+import com.amap.api.maps.MapsInitializer
+import com.amap.api.maps.model.BitmapDescriptorFactory
+import com.amap.api.maps.model.LatLng as GlLatLng
+import com.amap.api.maps.model.Marker
+import com.amap.api.maps.model.MarkerOptions
+import com.amap.api.maps.model.Polygon
+import com.amap.api.maps.model.PolygonOptions
+import com.amap.api.maps.model.Polyline
+import com.amap.api.maps.model.PolylineOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
+
+/**
+ * 跑步工坊 3（体适能 2.0.27）— Compose + Miuix 前端。
+ *
+ * 这里只保留业务逻辑（规则请求、跑步会话、上传、登录、统计、地图），
+ * 界面全部在 RunUi.kt 中用 Miuix 官方组件搭建。
+ */
+class MainActivity : ComponentActivity() {
+
+    private lateinit var sp: SharedPreferences
+    val ui = RunUiState()
+
+    var session = Api27.Session()
+    private var nodes: List<LatLng> = emptyList()
+    private var speedMps = 3.0
+    private var runType = 1
+    private var schoolName = ""
+
+    /* 地图 */
+    private var mapView: MapView? = null
+    private var aMap: AMap? = null
+    private var curMarker: Marker? = null
+    private var trace: Polyline? = null
+    private val nodeMarkers = ArrayList<Marker>()
+    private val fencePolys = ArrayList<Polygon>()
+    private var mapKeyInUse = ""
+
+    /* 运行会话 */
+    private var run: RunSession? = null
+    private var identify = ""
+    private var rule: JSONObject? = null
+    private var fence: Fence = Fence()
+    private var preparing = false
+    private var uploading = false
+    private var finishing = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val ticker: Runnable = Runnable {
+        val r = run
+        if (r != null && r.active) {
+            r.tick()
+            checkFence(r.position())
+            updateRunUi()
+            if (run?.active == true) {
+                var tickMs = 1000L
+                try {
+                    tickMs = sp.getLong("tickMs", 1000L)
+                } catch (_: Throwable) {
+                }
+                handler.postDelayed(ticker, tickMs)
+            }
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        sp = getSharedPreferences("rc3", MODE_PRIVATE)
+        loadPrefs()
+        window.statusBarColor = Color.parseColor("#F6F6F6")
+        // 底栏已是岛状悬浮：系统导航栏区不再用白底遮罩，改为与页面同色并配浅色图标
+        window.navigationBarColor = Color.parseColor("#F6F6F6")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        ui.tab = 0
+        syncUi()
+        updateRunUi()
+        setContent { RunCraftApp(this) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        mapView?.onResume()
+        // 从全屏地图返回后刷新节点
+        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "") ?: emptyList()
+        redrawMap()
+        updateRunUi()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        mapView?.onPause()
+        savePrefs()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(ticker)
+        releaseMap()
+        super.onDestroy()
+    }
+
+    /* ============================ 偏好 ============================ */
+
+    private fun loadPrefs() {
+        session.server = sp.getString("schoolUrl", "") ?: ""
+        session.schoolId = sp.getString("schoolId", "") ?: ""
+        session.appId = sp.getString("appId", "") ?: ""
+        session.token = sp.getString("token", "") ?: ""
+        session.userId = sp.getString("userId", "") ?: ""
+        session.userNumber = sp.getString("userNumber", "") ?: ""
+        session.username = sp.getString("username", "") ?: ""
+        session.refreshToken = sp.getString("refreshToken", "") ?: ""
+        session.deptId = sp.getString("deptId", "") ?: ""
+        session.userType = sp.getString("userType", "student") ?: "student"
+        session.schoolCode = sp.getString("schoolCode", "a") ?: "a"
+        if (session.schoolCode.isEmpty()) session.schoolCode = "a"
+        schoolName = sp.getString("schoolName", "") ?: ""
+        speedMps = sp.getFloat("speedMps", 3.0f).toDouble()
+        runType = sp.getInt("runType", 1)
+        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "") ?: emptyList()
+    }
+
+    private fun savePrefs() {
+        sp.edit()
+            .putString("schoolName", schoolName)
+            .putString("schoolUrl", session.server)
+            .putString("schoolId", session.schoolId)
+            .putString("schoolCode", session.schoolCode)
+            .putString("appId", session.appId)
+            .putString("token", session.token)
+            .putString("userId", session.userId)
+            .putString("userNumber", session.userNumber)
+            .putString("username", session.username)
+            .putString("refreshToken", session.refreshToken)
+            .putString("deptId", session.deptId)
+            .putString("userType", session.userType)
+            .putFloat("speedMps", speedMps.toFloat())
+            .putInt("runType", runType)
+            .putString("nodes", MapActivity.encodeNodes(nodes))
+            .apply()
+    }
+
+    /** 把会话/配置同步到 Compose 状态。 */
+    private fun syncUi() {
+        ui.loggedIn = session.token.isNotEmpty()
+        ui.userNumber = session.userNumber
+        ui.userName = session.username
+        ui.userId = session.userId
+        ui.deptId = session.deptId
+        ui.schoolName = schoolName
+        ui.schoolLabel = if (schoolName.isNotEmpty()) schoolName else session.schoolId
+        ui.speedMps = speedMps.toFloat()
+        ui.speedText = String.format(Locale.US, "%.1f m/s", speedMps)
+        ui.runType = runType
+        ui.mapKey = sp.getString("mapKey", "") ?: ""
+        ui.version = ui.version + 1
+    }
+
+    /* ============================ 地图 ============================ */
+
+    /**
+     * 供 Compose AndroidView 调用：返回已初始化好的 MapView（同一 key 只创建一次）。
+     */
+    fun mapViewForCompose(): MapView? {
+        val key = sp.getString("mapKey", "")?.trim() ?: ""
+        if (key.isEmpty()) return null
+        if (mapView != null && key == mapKeyInUse) return mapView
+        releaseMap()
+        try {
+            MapsInitializer.updatePrivacyShow(applicationContext, true, true)
+            MapsInitializer.updatePrivacyAgree(applicationContext, true)
+            MapsInitializer.initialize(applicationContext)
+            MapsInitializer.setApiKey(key)
+            val mv = MapView(this)
+            mv.onCreate(null)
+            mapView = mv
+            mapKeyInUse = key
+            val am = mv.map
+            aMap = am
+            am.uiSettings.setZoomControlsEnabled(false)
+            am.uiSettings.setRotateGesturesEnabled(false)
+            am.uiSettings.setTiltGesturesEnabled(false)
+            am.uiSettings.setMyLocationButtonEnabled(false)
+            am.setOnMapClickListener(object : AMap.OnMapClickListener {
+                override fun onMapClick(p0: GlLatLng?) {
+                    if (run?.active == true) return
+                    startActivity(Intent(this@MainActivity, MapActivity::class.java))
+                }
+            })
+            redrawMap()
+            requestMiniLocate()
+            return mv
+        } catch (t: Throwable) {
+            ui.runLog = "地图初始化失败：$t"
+            return null
+        }
+    }
+
+    private fun requestMiniLocate() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                REQ_LOC
+            )
+            return
+        }
+        startMiniLocate()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_LOC && grantResults.isNotEmpty()
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            startMiniLocate()
+        }
+    }
+
+    private fun startMiniLocate() {
+        if (aMap == null) return
+        try {
+            val key = sp.getString("mapKey", "")?.trim() ?: ""
+            AMapLocationClient.updatePrivacyShow(applicationContext, true, true)
+            AMapLocationClient.updatePrivacyAgree(applicationContext, true)
+            AMapLocationClient.setApiKey(key)
+            val c = AMapLocationClient(applicationContext)
+            val opt = AMapLocationClientOption()
+            opt.setOnceLocation(true)
+            opt.setNeedAddress(false)
+            opt.setGpsFirst(true)
+            opt.setLocationPurpose(AMapLocationClientOption.AMapLocationPurpose.Sport)
+            c.setLocationOption(opt)
+            c.setLocationListener { loc ->
+                if (loc == null || loc.errorCode != 0 || aMap == null) return@setLocationListener
+                runOnUiThread {
+                    if (aMap != null && (nodes.isEmpty() || curMarker == null)) {
+                        aMap?.moveCamera(
+                            CameraUpdateFactory.newLatLngZoom(GlLatLng(loc.latitude, loc.longitude), 17f)
+                        )
+                    }
+                }
+            }
+            c.startLocation()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun releaseMapForCompose() {
+        releaseMap()
+    }
+
+    private fun releaseMap() {
+        nodeMarkers.clear()
+        fencePolys.clear()
+        curMarker = null
+        trace = null
+        aMap = null
+        mapView?.let {
+            try {
+                it.onPause()
+                it.onDestroy()
+            } catch (_: Throwable) {
+            }
+        }
+        mapView = null
+        mapKeyInUse = ""
+    }
+
+    /** 迷你地图“当前位置”图标：白色圆底 + 主色描边 + 指向箭头。 */
+    private fun makeRunArrowBitmap(sizePx: Int, bearing: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = sizePx / 2f
+        val cy = sizePx / 2f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.FILL
+        p.color = 0x333482FF
+        c.drawCircle(cx, cy, sizePx * 0.50f, p)
+        p.color = 0xFFFFFFFF.toInt()
+        c.drawCircle(cx, cy, sizePx * 0.34f, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = Math.max(2f, sizePx * 0.05f)
+        p.color = 0xFF3482FF.toInt()
+        c.drawCircle(cx, cy, sizePx * 0.34f, p)
+        p.style = Paint.Style.FILL
+        c.save()
+        c.rotate(bearing, cx, cy)
+        val path = Path()
+        path.moveTo(cx, cy - sizePx * 0.24f)
+        path.lineTo(cx + sizePx * 0.17f, cy + sizePx * 0.21f)
+        path.lineTo(cx, cy + sizePx * 0.11f)
+        path.lineTo(cx - sizePx * 0.17f, cy + sizePx * 0.21f)
+        path.close()
+        c.drawPath(path, p)
+        c.restore()
+        return bmp
+    }
+
+    /** 当前前进方向（0=正北，顺时针度）。 */
+    private fun currentBearing(): Float {
+        val r = run
+        if (r == null || nodes.size < 2) return 0f
+        val idx = min(r.seg + 1, nodes.size - 1)
+        val from = r.position()
+        val to = nodes[idx]
+        var dLat = to.latitude - from.latitude
+        var dLng = to.longitude - from.longitude
+        if (abs(dLat) < 1e-12 && abs(dLng) < 1e-12) {
+            val a = nodes[nodes.size - 2]
+            val b = nodes[nodes.size - 1]
+            dLat = b.latitude - a.latitude
+            dLng = b.longitude - a.longitude
+        }
+        val deg = Math.toDegrees(atan2(dLng * cos(Math.toRadians(from.latitude)), dLat))
+        return ((deg + 360.0) % 360.0).toFloat()
+    }
+
+    private fun redrawMap() {
+        val am = aMap ?: return
+        for (m in nodeMarkers) m.remove()
+        nodeMarkers.clear()
+        trace?.remove()
+        trace = null
+        curMarker?.remove()
+        curMarker = null
+        val po = PolylineOptions()
+        for (i in nodes.indices) {
+            val p = nodes[i]
+            val gl = GlLatLng(p.latitude, p.longitude)
+            po.add(gl)
+            nodeMarkers.add(
+                am.addMarker(
+                    MarkerOptions().position(gl).title((i + 1).toString())
+                        .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
+                )
+            )
+        }
+        if (nodes.isNotEmpty()) {
+            po.width(dp(4).toFloat()).color(0xFF3482FF.toInt())
+            trace = am.addPolyline(po)
+            val first = run?.position() ?: nodes[0]
+            curMarker = am.addMarker(
+                MarkerOptions()
+                    .position(GlLatLng(first.latitude, first.longitude))
+                    .icon(BitmapDescriptorFactory.fromBitmap(makeRunArrowBitmap(dp(34), currentBearing())))
+                    .anchor(0.5f, 0.5f)
+                    .title("当前位置")
+            )
+            am.moveCamera(CameraUpdateFactory.newLatLngZoom(GlLatLng(first.latitude, first.longitude), 17f))
+        }
+        drawFenceOnMap()
+        updateRunUi()
+    }
+
+    /** 电子围栏：进入恢复 / 离开暂停。 */
+    private fun checkFence(pos: LatLng) {
+        val r = run
+        if (r == null || !fence.enabled) return
+        val changed = fence.update(pos)
+        r.setFencePaused(fence.outside)
+        if (changed) {
+            if (fence.outside) {
+                ui.runLog = "已偏离跑步规定区域，已暂停计时（位置继续沿轨迹前进，回到围栏内自动恢复）"
+                toast("已偏离规定区域，暂停计时")
+            } else {
+                ui.runLog = "已进入跑步规定区域，已恢复计时"
+                toast("已进入规定区域，恢复计时")
+            }
+        }
+    }
+
+    private fun drawFenceOnMap() {
+        for (p in fencePolys) {
+            try {
+                p.remove()
+            } catch (_: Throwable) {
+            }
+        }
+        fencePolys.clear()
+        val am = aMap ?: return
+
+        // 开跑后使用规则里的围栏；还没开跑（没拿到规则）时用 prefs 里保存的 geofence
+        var polys: List<Fence.Polygon> = fence.polys
+        if (!fence.enabled || polys.isEmpty()) {
+            val geo = sp.getString("geofence", "") ?: ""
+            if (geo.isEmpty() || geo == "null") return
+            try {
+                val f = Fence.fromRule(JSONObject().put("geofence", geo))
+                polys = f.polys
+            } catch (_: Throwable) {
+                return
+            }
+        }
+        for (fp in polys) {
+            val pts = ArrayList<GlLatLng>()
+            for (q in fp.pts) pts.add(GlLatLng(q.latitude, q.longitude))
+            if (pts.size < 3) continue
+            val po = PolygonOptions().addAll(pts)
+                .strokeWidth(dp(3).toFloat()).strokeColor(0xFF1E88E5.toInt()).fillColor(0x331E88E5)
+            try {
+                fencePolys.add(am.addPolygon(po))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /* ============================ 跑步状态 ============================ */
+
+    private fun updateRunUi() {
+        val r = run
+        if (r != null && (r.active || r.elapsedSec > 0)) {
+            val fenceText = when {
+                !fence.enabled -> "围栏：未启用"
+                fence.outside -> "围栏：已偏离（暂停计时）"
+                else -> "围栏：区域内"
+            }
+            ui.runState = String.format(
+                Locale.US,
+                "时长 %s　距离 %.3f km\n速率 %.1f m/s　步数 %d　节点 %d/%d　%s\n%s",
+                TrackEngine.formatSportTime(r.elapsedSec.toLong()), r.distanceMeters / 1000.0,
+                r.speed(), r.totalSteps(), min(r.seg + 1, nodes.size), nodes.size,
+                if (r.active) "运行中" else "已结束", fenceText
+            )
+            val progTotal = GeoEngine.polylineLength(nodes)
+            val progSpeed = Math.max(0.1, r.speed())
+            val progSecTotal = Math.max(1, Math.round(progTotal / progSpeed).toInt())
+            ui.progShow = true
+            ui.progSec = r.elapsedSec
+            ui.progSecTotal = progSecTotal
+            ui.progSteps = r.totalSteps()
+            ui.progStepsTotal = Math.max(1, Math.round(r.cadence * (progSecTotal / 60.0)).toInt())
+            ui.progDistM = r.distanceMeters.toFloat()
+            ui.progDistTotalM = progTotal.toFloat()
+            if (curMarker != null && r.active) {
+                val p = r.position()
+                curMarker?.setPosition(GlLatLng(p.latitude, p.longitude))
+                curMarker?.setIcon(
+                    BitmapDescriptorFactory.fromBitmap(makeRunArrowBitmap(dp(34), currentBearing()))
+                )
+                aMap?.moveCamera(
+                    CameraUpdateFactory.newLatLngZoom(GlLatLng(p.latitude, p.longitude), 17f)
+                )
+            }
+        } else {
+            ui.progShow = false
+            ui.runState = String.format(
+                Locale.US,
+                "已选 %d 个节点　路线 %.0f m\n点地图进入全屏选点；点「开始」后沿节点直线自动运动，到最后一个节点自动结束提交。",
+                nodes.size, GeoEngine.polylineLength(nodes)
+            )
+        }
+    }
+
+    /* ============================ 开始 / 结束 ============================ */
+
+    fun onStartClick() {
+        if (run?.active == true) {
+            doFinish(false)
+            return
+        }
+        if (preparing || uploading) return
+        if (session.token.isEmpty()) {
+            toast("请先在「账号」页登录")
+            ui.tab = 1
+            return
+        }
+        if (nodes.size < 2) {
+            toast("至少需要 2 个节点，请点地图进入全屏选点")
+            return
+        }
+        if (speedMps <= 0) {
+            toast("请调节速率（>0 m/s）")
+            return
+        }
+        preparing = true
+        ui.startText = "获取规则…"
+        ui.runLog = "正在请求 exerciseSettingV2…"
+        val useNodes = ArrayList(nodes)
+        val useSpeed = speedMps
+        val useCadence = cadenceFor(useSpeed)
+        val useRunType = runType
+        val first = useNodes[0]
+        Thread({
+            val sr = Api27.fetchSetting(
+                applicationContext, session, useRunType, first.latitude, first.longitude
+            )
+            runOnUiThread {
+                preparing = false
+                ui.startText = "开始"
+                if (isFinishing) return@runOnUiThread
+                if (!sr.ok) {
+                    if (sr.message.contains("达标")) {
+                        ui.reachDialog = true
+                        ui.runLog = sr.message
+                    } else {
+                        ui.runLog = "规则请求失败：" + sr.message + "\n" + Api27.truncate(sr.raw)
+                    }
+                    return@runOnUiThread
+                }
+                rule = sr.data
+                identify = sr.identify
+                // 服务器下发的电子围栏存进 prefs：大地图（MapActivity）用它画蓝色跑步范围框
+                try {
+                    val geo = rule?.opt("geofence")
+                    if (geo != null) sp.edit().putString("geofence", geo.toString()).apply()
+                } catch (_: Throwable) {
+                }
+                try {
+                    run = RunSession(useNodes, useSpeed, useCadence, useRunType, System.currentTimeMillis())
+                } catch (e: Exception) {
+                    ui.runLog = "启动失败：$e"
+                    return@runOnUiThread
+                }
+                run?.setListener(RunSession.Listener { runOnUiThread { doFinish(true) } })
+                run?.begin()
+                finishing = false
+                fence = Fence.fromRule(rule)
+                run?.setFencePaused(false)
+                val rr = run
+                if (rr != null && fence.enabled) {
+                    fence.update(rr.position())
+                    rr.setFencePaused(fence.outside)
+                }
+                ui.startText = "结束并提交"
+                ui.runLog = "identify=" + identify + "\n规则 totalRange=" + (rule?.optString("totalRange") ?: "")
+                    .toString() + "，startQualifiedTime=" + (rule?.optString("startQualifiedTime") ?: "")
+                    .toString() + "，minSaveRange=" + (rule?.optString("minSaveRange") ?: "")
+                    .toString() + "，face=" + (rule?.optString("isStartFace") ?: "")
+                    .toString() + "/" + (rule?.optString("isEndFace") ?: "").toString()
+                ui.runLog = ui.runLog + if (fence.enabled) {
+                    "\n电子围栏：已加载 " + fence.polys.size + " 个多边形" +
+                        (if (fence.outside) "（起点在围栏外，暂停计时）" else "（起点在围栏内）")
+                } else {
+                    "\n电子围栏：规则未下发 geofence，不启用"
+                }
+                redrawMap()
+                updateRunUi()
+                handler.postDelayed(ticker, 1000)
+            }
+        }, "rc3-setting").start()
+    }
+
+    private fun doFinish(auto: Boolean) {
+        val r = run
+        if (r == null || uploading || finishing) return
+        if (!r.active && r.elapsedSec < 1) return
+        finishing = true
+        handler.removeCallbacks(ticker)
+        r.finish()
+        val res = r.snapshot()
+        Log.d("RC3", "doFinish A auto=$auto dur=${res.durationSec} pts=${res.points.size} dist=${res.distanceMeters}")
+        if (res.durationSec < 1) {
+            ui.runLog = "时长不足 1 秒，未上传。"
+            ui.startText = "开始"
+            finishing = false
+            return
+        }
+        uploading = true
+        ui.startText = "上传中…"
+        val payload = buildPayload(res)
+        Log.d("RC3", "doFinish D payload len=${payload.toString().length}")
+
+        if (sp.getBoolean("dryRun", false)) {
+            try {
+                val pf = File(filesDir, "rc_payload.json")
+                FileOutputStream(pf).use { it.write(payload.toString().toByteArray(StandardCharsets.UTF_8)) }
+            } catch (t: Throwable) {
+                Log.d("RC3", "payload save EX $t")
+            }
+            finishing = false
+            uploading = false
+            ui.startText = "开始"
+            ui.runLog = String.format(
+                Locale.US, "本地演练完成（dryRun，未上传）：%s，%.3f km，%d 点",
+                TrackEngine.formatSportTime(res.durationSec), res.distanceMeters / 1000.0, res.points.size
+            )
+            updateRunUi()
+            return
+        }
+
+        val invalid = validateBeforeUpload(res)
+        if (invalid != null) {
+            Log.d("RC3", "upload blocked: $invalid")
+            finishing = false
+            uploading = false
+            ui.startText = "开始"
+            ui.runLog = "数据校验未通过，未上传：$invalid"
+            updateRunUi()
+            return
+        }
+        Log.d("RC3", "doFinish validation ok")
+        ui.runLog = (if (auto) "已到达最后一个节点，自动结束" else "已结束") +
+            String.format(
+                Locale.US, "：%s，%.3f km，%d 点",
+                TrackEngine.formatSportTime(res.durationSec), res.distanceMeters / 1000.0, res.points.size
+            ) + "\n正在上传 addExerciseRecord…"
+        Thread({
+            val ur = Api27.addExerciseRecord(applicationContext, session, payload)
+            runOnUiThread {
+                uploading = false
+                ui.startText = "开始"
+                ui.runLog = (if (ur.ok) "✔ " else "✘ ") + ur.message
+                updateRunUi()
+                if (ur.ok) {
+                    toast("上传成功")
+                    refreshStats()
+                }
+            }
+        }, "rc3-upload").start()
+    }
+
+    /** 上传前的数据体检：明显不合理就不上传。 */
+    private fun validateBeforeUpload(res: TrackEngine.Result): String? {
+        if (identify.isEmpty()) return "缺少 identify"
+        val dur = res.durationSec
+        val dist = res.distanceMeters
+        if (dur < 240 || dur > 1200) return "时长 ${dur}s 不在 4~20 分钟"
+        if (dist < 1000 || dist > 2500) return "距离 ${Math.round(dist)}m 不在 1.0~2.5 km"
+        var limit = 3.33
+        try {
+            val ls = rule?.optString("limitSpeed", "") ?: ""
+            if (ls.isNotEmpty()) limit = ls.toDouble()
+        } catch (_: Throwable) {
+        }
+        val avg = dist / Math.max(1L, dur)
+        if (avg < 1.0 || avg > limit) {
+            return "均速 " + String.format(Locale.US, "%.2f", avg) + " m/s 异常（限 $limit）"
+        }
+        var maxV = 0.0
+        for (p in res.points) maxV = Math.max(maxV, p.speed.toDouble())
+        if (maxV > 5.0) {
+            return "有测速点超限 " + String.format(Locale.US, "%.2f", maxV) + " m/s（上限 5.0）"
+        }
+        var totalSteps = 0
+        for (s in res.steps) totalSteps += s ?: 0
+        if (totalSteps < 1000) return "步数 $totalSteps < 1000"
+        for (i in 0 until res.steps.size - 1) {
+            val cad = res.steps[i] ?: 0
+            if (cad < 80 || cad > 300) return "第 ${i + 1} 分钟步频 $cad 不在 80~300"
+        }
+        val stride = if (totalSteps > 0) dist / totalSteps else 0.0
+        if (stride < 0.6 || stride > 2.3) {
+            return "平均步幅 " + String.format(Locale.US, "%.2f", stride) + " m 不在 0.6~2.3"
+        }
+        if (res.points.size + 5 < dur) {
+            return "轨迹点 ${res.points.size} 少于时长 $dur"
+        }
+        if (fence.enabled && fence.outside) return "结束时在围栏外"
+        return null
+    }
+
+    private fun buildPayload(r: TrackEngine.Result): JSONObject {
+        val o = JSONObject()
+        try {
+            for ((k, v) in Api27.commonParams(applicationContext)) o.put(k, v)
+            o.put("sportType", runType)
+            o.put("startTime", r.startTime)
+            o.put("endTime", r.endTime)
+            o.put("sportTime", r.durationSec)
+            o.put("sportRange", TrackEngine.formatSportRange(r.distanceMeters))
+            o.put("speed", TrackEngine.paceSpeed(r.distanceMeters, r.durationSec))
+            o.put("avgSpeed", TrackEngine.avgSpeed(r.distanceMeters, r.durationSec))
+            o.put("brand", "HUAWEI")
+            o.put("model", "ARS-AL00")
+            o.put("system", "Android")
+            o.put("version", "10")
+            o.put("appVersion", "2.0.26")
+            o.put("stepNumbers", TrackEngine.stepsJson(r.steps))
+            o.put("isSequencePoint", rule?.optString("isSequencePoint", "0") ?: "0")
+            o.put("gitudeLatitude", TrackEngine.pointsJson(r.points))
+            o.put("pointList", "[]")
+            o.put("okPointList", "[]")
+            o.put("isFaceStatus", "1")
+            o.put("uploadType", 0)
+            o.put("identify", identify)
+            val geo = rule?.optString("geofence", "") ?: ""
+            o.put("geofence", if (geo.isEmpty() || geo == "null") "[]" else geo)
+            o.put("limitSpeed", rule?.optString("limitSpeed", "") ?: "")
+            o.put("limitStride", rule?.optString("endStride", "") ?: "")
+            o.put("limitStepFrequency", rule?.optString("endLimitStepFrequency", "") ?: "")
+            o.put("gpsDistance", TrackEngine.formatSportRange(r.distanceMeters))
+            o.put("d", 0)
+            o.put("f", 0)
+            o.put("m", 0)
+            o.put("h", 0)
+            // 2.0.26 commitV3_2 与 2.0.16 g.a 均在 h 之后追加 environment{deviceId,oppo,safe}
+            val env = JSONObject()
+            env.put("deviceId", Api27.uniqueCode(applicationContext))
+            env.put("oppo", "")
+            env.put("safe", "")
+            o.put("environment", env)
+        } catch (_: Exception) {
+        }
+        return o
+    }
+
+    /* ============================ 账号 ============================ */
+
+    fun doLogin(user: String, pass: String) {
+        if (session.schoolId.isEmpty() || session.server.isEmpty()) {
+            ui.loginMsg = "请先选择学校"
+            return
+        }
+        if (user.isEmpty() || pass.isEmpty()) {
+            ui.loginMsg = "请输入账号和密码"
+            return
+        }
+        ui.loginBusy = true
+        ui.loginMsg = "正在登录…"
+        Thread({
+            val r = Api27.login(
+                applicationContext, session.server, session.schoolId, session.schoolCode,
+                user, pass, session.appId, session.userType
+            )
+            if (r.ok) Api27.fetchAppId(applicationContext, r.session)
+            runOnUiThread {
+                ui.loginBusy = false
+                if (r.ok) {
+                    val keepCode = session.schoolCode
+                    session = r.session
+                    session.schoolCode = keepCode
+                    ui.cookieValid = true
+                    savePrefs()
+                    syncUi()
+                    ui.loginMsg = "登录成功"
+                    refreshStats()
+                    toast("登录成功")
+                } else {
+                    ui.loginMsg = r.message
+                }
+            }
+        }, "rc3-login").start()
+    }
+
+    fun logout() {
+        session.token = ""
+        session.userId = ""
+        session.refreshToken = ""
+        session.deptId = ""
+        savePrefs()
+        syncUi()
+    }
+
+    fun refreshStats() {
+        if (!ui.loggedIn) return
+        ui.accountText = "加载中…"
+        Thread({
+            val st = Api27.fetchStats(applicationContext, session)
+            val bad = !st.ok && (st.raw.contains("Invalid access token") || st.raw.contains("\"code\":401"))
+            val today = if (st.ok) Api27.fetchTodayRange(applicationContext, session) else -1.0
+            runOnUiThread {
+                if (!ui.loggedIn) return@runOnUiThread
+                if (bad) {
+                    ui.cookieValid = false
+                    ui.accountText = "登录状态已失效（cookie/token 无效）"
+                } else if (st.ok) {
+                    ui.cookieValid = true
+                    ui.accountText = String.format(Locale.US, "%.3f km", st.runSportRange) +
+                        "\n有效次数 " + st.succeed + "　有效时间 " + st.sumTime + " 小时"
+                } else {
+                    ui.accountText = "获取失败：" + st.message
+                }
+                if (today >= 0.0) {
+                    ui.todayRangeKm = today.toFloat()
+                    ui.todayReached = today >= 2.4
+                }
+            }
+        }, "rc3-stats").start()
+    }
+
+    /* ============================ 学校选择 / 设置 ============================ */
+
+    fun openSchoolDialog() {
+        ui.schoolKeyword = ""
+        ui.schoolMsg = "先输入学校名，再点搜索"
+        ui.schoolResults = emptyList()
+        ui.schoolDialog = true
+    }
+
+    fun searchSchool(keyword: String) {
+        val kw = keyword.trim()
+        if (kw.length < 2) {
+            ui.schoolMsg = "请输入至少 2 个字"
+            return
+        }
+        ui.schoolMsg = "搜索中…"
+        ui.schoolResults = emptyList()
+        Thread({
+            val all = loadSchoolDirectory()
+            val hits = all.filter { it.name.contains(kw) }
+            runOnUiThread {
+                ui.schoolResults = hits.take(80)
+                ui.schoolMsg = when {
+                    all.isEmpty() -> "学校目录获取失败（网络）"
+                    hits.isEmpty() -> "未找到「$kw」（目录共 ${all.size} 所）"
+                    else -> "找到 ${hits.size} 所学校"
+                }
+            }
+        }, "rc3-school").start()
+    }
+
+    /* ---- 学校目录：/app/searchSchool 已 404，改用 m.boxkj.com 的省份+学校接口，本地缓存后按名字过滤 ---- */
+
+    private fun loadSchoolDirectory(): List<Api27.School> {
+        val f = File(filesDir, "schools.json")
+        if (f.exists() && f.length() > 100) {
+            try {
+                return parseSchoolDir(f.readText(Charsets.UTF_8))
+            } catch (_: Throwable) {
+            }
+        }
+        val list = fetchSchoolDirectory()
+        if (list.isNotEmpty()) {
+            try {
+                f.writeText(serializeSchoolDir(list), Charsets.UTF_8)
+            } catch (_: Throwable) {
+            }
+        }
+        return list
+    }
+
+    private fun parseSchoolDir(json: String): List<Api27.School> {
+        val arr = JSONArray(json)
+        val out = ArrayList<Api27.School>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val s = Api27.School()
+            s.id = o.optString("id")
+            s.code = o.optString("code")
+            s.name = o.optString("name")
+            s.url = o.optString("url")
+            s.openId = o.optString("openId")
+            s.province = o.optString("province")
+            out.add(s)
+        }
+        return out
+    }
+
+    private fun serializeSchoolDir(list: List<Api27.School>): String {
+        val arr = JSONArray()
+        for (s in list) {
+            val o = JSONObject()
+            o.put("id", s.id)
+            o.put("code", s.code)
+            o.put("name", s.name)
+            o.put("url", s.url)
+            o.put("openId", s.openId)
+            o.put("province", s.province)
+            arr.put(o)
+        }
+        return arr.toString()
+    }
+
+    private fun fetchSchoolDirectory(): List<Api27.School> {
+        val out = ArrayList<Api27.School>()
+        val provs = JSONObject(
+            httpPostForm("https://m.boxkj.com/app/province/findAllProvince", "")
+        ).optJSONArray("data") ?: return out
+        for (i in 0 until provs.length()) {
+            val p = provs.getJSONObject(i)
+            val pid = p.optString("province_id")
+            val pname = p.optString("province_name")
+            try {
+                val body = httpPostForm(
+                    "https://m.boxkj.com/app/sch/listSchoolByProvinceId",
+                    "provinceId=" + URLEncoder.encode(pid, "UTF-8")
+                )
+                val arr = JSONObject(body).optJSONArray("data") ?: continue
+                for (j in 0 until arr.length()) {
+                    val o = arr.getJSONObject(j)
+                    val s = Api27.School()
+                    s.id = o.optString("school_id")
+                    s.code = o.optString("schoolCode")
+                    s.name = o.optString("school_name")
+                    val lan = o.optString("lan_url")
+                    s.url = if (lan.isNotEmpty()) lan else o.optString("school_url")
+                    s.openId = o.optString("openId")
+                    s.province = pname
+                    out.add(s)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return out
+    }
+
+    private fun httpPostForm(url: String, form: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 15000
+            conn.readTimeout = 15000
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            conn.setRequestProperty("User-Agent", "okhttp/4.9.0")
+            conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val ins = if (code in 200..299) conn.inputStream else conn.errorStream
+            return ins?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun pickSchool(s: Api27.School) {
+        schoolName = s.name
+        session.schoolId = s.id
+        session.schoolCode = s.code
+        session.server = Api27.normalizeServer(s.url)
+        session.appId = s.openId
+        session.userType = "student"
+        savePrefs()
+        syncUi()
+        ui.schoolDialog = false
+    }
+
+    fun saveSpeed(v: Double) {
+        speedMps = v
+        run?.setSpeed(v)
+        run?.cadence = cadenceFor(v)   // 步幅固定：步频随速率换算
+        ui.speedMps = v.toFloat()
+        ui.speedText = String.format(Locale.US, "%.1f m/s", v)
+        sp.edit().putFloat("speedMps", v.toFloat()).apply()
+    }
+
+    /** 步幅固定 1.51 m（正常成年人慢跑，对齐原版合格记录 151 cm）：步频 = 速率 × 60 ÷ 1.51。 */
+    private fun cadenceFor(speed: Double): Int =
+        Math.round(speed * 60.0 / STRIDE_M).toInt().coerceAtLeast(1)
+
+    fun saveRunType(t: Int) {
+        runType = t
+        ui.runType = t
+        sp.edit().putInt("runType", t).apply()
+    }
+
+    fun saveMapKey(k: String) {
+        sp.edit().putString("mapKey", k).apply()
+        ui.mapKey = k
+        if (k.isNotEmpty()) {
+            try {
+                MapsInitializer.updatePrivacyShow(applicationContext, true, true)
+                MapsInitializer.updatePrivacyAgree(applicationContext, true)
+                MapsInitializer.initialize(applicationContext)
+                MapsInitializer.setApiKey(k)
+            } catch (t: Throwable) {
+                toast("高德初始化失败：$t")
+            }
+        }
+        releaseMap()
+        ui.mapEpoch = ui.mapEpoch + 1
+        toast("已保存，返回跑步页可用")
+    }
+
+    fun saveSchool(srv: String, code: String, sid: String, sname: String) {
+        session.server = Api27.normalizeServer(srv.trim())
+        session.schoolCode = code.trim()
+        session.schoolId = sid.trim()
+        schoolName = sname.trim()
+        savePrefs()
+        syncUi()
+        toast("已保存学校设置")
+    }
+
+    fun signingSha1(): String {
+        return try {
+            val pi = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            val md = MessageDigest.getInstance("SHA-1")
+            md.update((pi.signatures!![0]).toByteArray())
+            val d = md.digest()
+            val sb = StringBuilder()
+            for (i in d.indices) {
+                if (i > 0) sb.append(':')
+                sb.append(String.format("%02X", d[i]))
+            }
+            sb.toString()
+        } catch (_: Throwable) {
+            "未知"
+        }
+    }
+
+    fun toast(s: String) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val REQ_LOC = 5002
+
+        /** 固定步幅（米）：正常成年人慢跑步幅。不再提供步频设置。 */
+        private const val STRIDE_M = 1.51
+
+    }
+}

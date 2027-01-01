@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Miuix 主题配色一致（启动瞬间的窗口底色/状态栏不再闪旧手工版配色） -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F6F6F6</item>
+        <item name="android:statusBarColor">#F6F6F6</item>
+        <item name="android:navigationBarColor">#F6F6F6</item>
+        <item name="android:colorAccent">#3482FF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:textColorPrimary">#1B1B1F</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
