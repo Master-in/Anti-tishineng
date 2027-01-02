@@ -963,15 +963,34 @@ class MainActivity : ComponentActivity() {
     fun saveSpeed(v: Double) {
         speedMps = v
         run?.setSpeed(v)
-        run?.cadence = cadenceFor(v)   // 步幅固定：步频随速率换算
+        run?.cadence = cadenceFor(v)   // 步长随速度变化：由设定速度换算基准步频
         ui.speedMps = v.toFloat()
         ui.speedText = String.format(Locale.US, "%.1f m/s", v)
         sp.edit().putFloat("speedMps", v.toFloat()).apply()
     }
 
-    /** 步幅固定 1.51 m（正常成年人慢跑，对齐原版合格记录 151 cm）：步频 = 速率 × 60 ÷ 1.51。 */
-    private fun cadenceFor(speed: Double): Int =
-        Math.round(speed * 60.0 / STRIDE_M).toInt().coerceAtLeast(1)
+    /**
+     * 随速度变化的步长模型 → 基准步频（步/分）。步频 = 速度 × 60 ÷ 步长。
+     *  1) 步行（v ≤ 1.6 m/s）：步长随速度线性变长，L = 0.40 + 0.155·v（m）。
+     *     由 Winiarski 2019 年轻女性三档实测（1.04/1.32/1.62 m/s → 步长 0.56/0.61/0.65 m）拟合；
+     *  2) 跑步（1.6 < v ≤ 5.0 m/s）：步频随速度线性上升 148 → 180 步/分，
+     *     步长 = v×60÷步频 继续随速度变长；
+     *  3) 冲刺（v > 5.0 m/s）：步频封顶 180 步/分，步长继续线性增长。
+     * 例：2.0 m/s→152 步/分（步长 0.79 m）；3.0→161（1.12 m）；4.0→171（1.40 m）；5.0→180（1.67 m）。
+     */
+    private fun cadenceFor(speed: Double): Int {
+        if (speed <= 0.0) return 1
+        val spm = when {
+            speed <= WALK_MAX_MPS -> {
+                val stride = WALK_STRIDE_BASE + WALK_STRIDE_GAIN * speed
+                speed * 60.0 / stride
+            }
+            speed <= RUN_CADENCE_CAP_MPS ->
+                RUN_CADENCE_AT_WALK + RUN_CADENCE_GAIN * (speed - WALK_MAX_MPS)
+            else -> RUN_CADENCE_CAP
+        }
+        return Math.round(spm).toInt().coerceAtLeast(1)
+    }
 
     fun saveRunType(t: Int) {
         runType = t
@@ -1031,8 +1050,16 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val REQ_LOC = 5002
 
-        /** 固定步幅（米）：正常成年人慢跑步幅。不再提供步频设置。 */
-        private const val STRIDE_M = 1.51
+        /** 步行 / 跑步分界速度（m/s）。 */
+        private const val WALK_MAX_MPS = 1.6
+        /** 步行步长拟合（米）：L = WALK_STRIDE_BASE + WALK_STRIDE_GAIN × v（m/s）。 */
+        private const val WALK_STRIDE_BASE = 0.40
+        private const val WALK_STRIDE_GAIN = 0.155
+        /** 跑步步频（步/分）：1.6 m/s 时 148，随速度线性上升，5.0 m/s 达到 180 后封顶。 */
+        private const val RUN_CADENCE_AT_WALK = 148.0
+        private const val RUN_CADENCE_GAIN = 9.4
+        private const val RUN_CADENCE_CAP_MPS = 5.0
+        private const val RUN_CADENCE_CAP = 180.0
 
     }
 }
