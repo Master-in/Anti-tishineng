@@ -14,3 +14,6 @@ app/build/
 *.zip
 tmp_classes/
 keystore/release.keystore
+/shot1.png
+/原版地图接入分析.md
+/实测方案.md
