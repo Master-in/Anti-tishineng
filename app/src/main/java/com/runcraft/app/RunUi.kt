@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -37,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,10 +64,56 @@ import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.flow.collect
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private val Muted = Color(0xFF8C8C92)
+
+
+/** 密码显示掩码（替代已弃用的 PasswordVisualTransformation）：真实输入仍在 TextFieldState，仅显示为圆点。 */
+private val PasswordMask = OutputTransformation {
+    if (length > 0) {
+        replace(0, length, "•".repeat(length))
+    }
+}
+
+/**
+ * Miuix 新版 TextField(state: TextFieldState, …) 的薄封装。
+ * 旧版 TextField(value: String, onValueChange: …, singleLine, visualTransformation) 已弃用；
+ * 这里用 TextFieldState 承载输入，并与外部 String 状态双向同步。
+ */
+@Composable
+private fun MiuixTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    password: Boolean = false,
+    singleLine: Boolean = true,
+) {
+    val state = rememberTextFieldState(initialText = value)
+    // 外部 value 改变（程序赋值/切页）→ 同步到 TextFieldState
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) state.setTextAndPlaceCursorAtEnd(value)
+    }
+    // 用户输入 → 外部 onValueChange
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { text ->
+            if (text != value) currentOnValueChange(text)
+        }
+    }
+    TextField(
+        state = state,
+        modifier = modifier,
+        label = label,
+        keyboardOptions = keyboardOptions,
+        lineLimits = if (singleLine) TextFieldLineLimits.SingleLine else TextFieldLineLimits.Default,
+        outputTransformation = if (password) PasswordMask else null,
+    )
+}
 
 @Composable
 private fun primaryButtonColors() = ButtonDefaults.buttonColors(
@@ -272,7 +323,7 @@ private fun AccountPage(act: MainActivity) {
                         .padding(top = 10.dp),
                 )
 
-                TextField(
+                MiuixTextField(
                     value = user,
                     onValueChange = { user = it },
                     modifier = Modifier
@@ -282,7 +333,7 @@ private fun AccountPage(act: MainActivity) {
                     singleLine = true,
                 )
 
-                TextField(
+                MiuixTextField(
                     value = pass,
                     onValueChange = { pass = it },
                     modifier = Modifier
@@ -291,7 +342,7 @@ private fun AccountPage(act: MainActivity) {
                     label = "密码",
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(),
+                    password = true,
                 )
 
                 Button(
@@ -428,7 +479,7 @@ private fun SchoolDialog(act: MainActivity) {
         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
             Column(Modifier.padding(16.dp)) {
                 Text(text = "选择学校", style = MiuixTheme.textStyles.title3)
-                TextField(
+                MiuixTextField(
                     value = ui.schoolKeyword,
                     onValueChange = { ui.schoolKeyword = it },
                     modifier = Modifier
@@ -517,7 +568,7 @@ private fun SettingsPage(act: MainActivity) {
         ) {
             SectionTitle("高德 Key")
             Hint("填写你申请的 Android 平台高德 Key（需绑定包名 ${act.packageName} 与下面的签名 SHA1）。保存后立即生效。")
-            TextField(
+            MiuixTextField(
                 value = keyText,
                 onValueChange = { keyText = it },
                 modifier = Modifier
@@ -599,7 +650,7 @@ private fun SettingsPage(act: MainActivity) {
         ) {
             SectionTitle("学校服务器（高级）")
             Hint("搜索学校返回 601 时，可手动填：服务器地址 school_url（如 https://xxx.boxkj.com/）、schoolCode（请求头 school 与 Basic 用户名）、school_id（数字）、学校名。")
-            TextField(
+            MiuixTextField(
                 value = srv,
                 onValueChange = { srv = it },
                 modifier = Modifier
@@ -608,7 +659,7 @@ private fun SettingsPage(act: MainActivity) {
                 label = "服务器地址",
                 singleLine = true,
             )
-            TextField(
+            MiuixTextField(
                 value = code,
                 onValueChange = { code = it },
                 modifier = Modifier
@@ -617,7 +668,7 @@ private fun SettingsPage(act: MainActivity) {
                 label = "schoolCode",
                 singleLine = true,
             )
-            TextField(
+            MiuixTextField(
                 value = sid,
                 onValueChange = { sid = it },
                 modifier = Modifier
@@ -626,7 +677,7 @@ private fun SettingsPage(act: MainActivity) {
                 label = "school_id（数字）",
                 singleLine = true,
             )
-            TextField(
+            MiuixTextField(
                 value = sname,
                 onValueChange = { sname = it },
                 modifier = Modifier

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v3.1.0)"
+        description: "Release tag (e.g. v3.1.1)"
         required: true
-        default: "v3.1.0"
+        default: "v3.1.1"
   push:
     tags:
       - "v*"
@@ -27,11 +27,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Gradle 分发包改用官方下载源（腾讯镜像在 GitHub runner 上不稳定），
+      # 放在 Setup Gradle 之前，让它的缓存 key 与随后 ./gradlew 实际使用的 distributionUrl 一致。
+      - name: Point Gradle wrapper to official distribution
+        run: sed -i 's#https\\://mirrors.cloud.tencent.com/gradle/#https\\://services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
+
+      # 缓存 ~/.gradle（wrapper 分发包 + 依赖），避免每次 Release 都重新下载 Gradle（之前约 2m32s）
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.5.0
+
       - name: Install Android SDK components
         run: |
           SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.2.13676358"
 
       - name: Decode release keystore
         env:
@@ -47,7 +56,6 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          sed -i 's#https\\://mirrors.cloud.tencent.com/gradle/#https\\://services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
           grep distributionUrl gradle/wrapper/gradle-wrapper.properties
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
@@ -56,7 +64,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Anti-tishineng-release
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.idsig
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -65,5 +75,7 @@ jobs:
           name: Anti-tishineng ${{ github.event.inputs.tag || github.ref_name }}
           body: |
             体适能第三方客户端 `com.anti.tishineng` 的 release 签名版本。
-          files: app/build/outputs/apk/release/*.apk
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.idsig
           generate_release_notes: true

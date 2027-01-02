@@ -19,6 +19,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.location.AMapLocationClientOption
@@ -127,7 +128,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         mapView?.onResume()
         // 从全屏地图返回后刷新节点
-        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "") ?: emptyList()
+        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "")
         redrawMap()
         updateRunUi()
     }
@@ -162,7 +163,7 @@ class MainActivity : ComponentActivity() {
         schoolName = sp.getString("schoolName", "") ?: ""
         speedMps = sp.getFloat("speedMps", 3.0f).toDouble()
         runType = sp.getInt("runType", 1)
-        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "") ?: emptyList()
+        nodes = MapActivity.parseNodes(sp.getString("nodes", "") ?: "")
     }
 
     private fun savePrefs() {
@@ -241,30 +242,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 定位权限请求结果（Activity Result API，替代已弃用的 onRequestPermissionsResult）。 */
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+            startMiniLocate()
+        }
+    }
+
     private fun requestMiniLocate() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                REQ_LOC
+            locationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
             return
         }
         startMiniLocate()
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_LOC && grantResults.isNotEmpty()
-            && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        ) {
-            startMiniLocate()
-        }
     }
 
     private fun startMiniLocate() {
@@ -497,7 +493,7 @@ class MainActivity : ComponentActivity() {
                 baseEndMin = hit.optDouble("endTime", baseEndMin)
                 baseRangeKm = hit.optDouble("distance", baseRangeKm)
                 baseSteps = hit.optInt("step", baseSteps)
-            } else if (rl != null) {
+            } else {
                 baseStartMin = rl.optDouble("defaultStartQualifiedTime", baseStartMin)
                 baseEndMin = rl.optDouble("defaultEndQualifiedTime", baseEndMin)
                 baseRangeKm = rl.optDouble("defaultTotalRange", baseRangeKm)
@@ -637,11 +633,11 @@ class MainActivity : ComponentActivity() {
                     rr.setFencePaused(fence.outside)
                 }
                 ui.startText = "结束并提交"
-                ui.runLog = "identify=" + identify + "\n规则 totalRange=" + (rule?.optString("totalRange") ?: "")
-                    .toString() + "，startQualifiedTime=" + (rule?.optString("startQualifiedTime") ?: "")
-                    .toString() + "，minSaveRange=" + (rule?.optString("minSaveRange") ?: "")
-                    .toString() + "，face=" + (rule?.optString("isStartFace") ?: "")
-                    .toString() + "/" + (rule?.optString("isEndFace") ?: "").toString()
+                ui.runLog = "identify=" + identify + "\n规则 totalRange=" + (rule?.optString("totalRange") ?: "") +
+                    "，startQualifiedTime=" + (rule?.optString("startQualifiedTime") ?: "") +
+                    "，minSaveRange=" + (rule?.optString("minSaveRange") ?: "") +
+                    "，face=" + (rule?.optString("isStartFace") ?: "") +
+                    "/" + (rule?.optString("isEndFace") ?: "")
                 ui.runLog = ui.runLog + if (fence.enabled) {
                     "\n电子围栏：已加载 " + fence.polys.size + " 个多边形" +
                         (if (fence.outside) "（起点在围栏外，暂停计时）" else "（起点在围栏内）")
@@ -1108,9 +1104,13 @@ class MainActivity : ComponentActivity() {
 
     fun signingSha1(): String {
         return try {
-            val pi = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            // minSdk 33：用 API 28+ 的 signingInfo（不再用已弃用的 GET_SIGNATURES / signatures）
+            val pi = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val si = pi.signingInfo
+            val cert = if (si != null && si.hasMultipleSigners()) si.apkContentsSigners[0]
+                       else si!!.signingCertificateHistory[0]
             val md = MessageDigest.getInstance("SHA-1")
-            md.update((pi.signatures!![0]).toByteArray())
+            md.update(cert.toByteArray())
             val d = md.digest()
             val sb = StringBuilder()
             for (i in d.indices) {
@@ -1128,8 +1128,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val REQ_LOC = 5002
-
         /** 步行 / 跑步分界速度（m/s）。 */
         private const val WALK_MAX_MPS = 1.6
         /** 步行步长拟合（米）：L = WALK_STRIDE_BASE + WALK_STRIDE_GAIN × v（m/s）。 */

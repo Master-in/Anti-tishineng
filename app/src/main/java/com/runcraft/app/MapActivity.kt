@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,6 +81,7 @@ class MapActivity : ComponentActivity() {
 
     private var countText by mutableStateOf("")
 
+    @Suppress("DEPRECATION")   // statusBarColor 在 compileSdk 37 已标记废弃；targetSdk 33 下仍生效，后续再迁 edge-to-edge
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sp = getSharedPreferences("rc3", MODE_PRIVATE)
@@ -222,30 +224,25 @@ class MapActivity : ComponentActivity() {
         return mv
     }
 
+    /** 定位权限请求结果（Activity Result API，替代已弃用的 onRequestPermissionsResult）。 */
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+            startLocate()
+        } else {
+            Toast.makeText(this, "未授予定位权限，无法以 GPS 位置为初始中心", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun requestLocate() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                REQ_LOC
+            locationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
             return
         }
         startLocate()
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_LOC) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startLocate()
-            } else {
-                Toast.makeText(this, "未授予定位权限，无法以 GPS 位置为初始中心", Toast.LENGTH_LONG).show()
-            }
-        }
     }
 
     private fun startLocate() {
@@ -385,7 +382,6 @@ class MapActivity : ComponentActivity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val REQ_LOC = 5001
 
         @JvmStatic
         fun parseNodes(s: String?): List<LatLng> {
