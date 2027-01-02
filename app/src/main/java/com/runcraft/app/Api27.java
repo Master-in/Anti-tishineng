@@ -168,6 +168,54 @@ public final class Api27 {
         return Character.toUpperCase(m.charAt(0)) + m.substring(1);
     }
 
+    private static String capitalize(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    /** 原版 xh5.e()：Build.MODEL 以 MANUFACTURER 开头时首字母大写，否则原样。 */
+    private static String deviceModel() {
+        String man = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+        String model = Build.MODEL == null ? "" : Build.MODEL;
+        return model.startsWith(man) ? capitalize(model) : model;
+    }
+
+    /** 原版 pp1.d()：HarmonyOS 检测（反射 com.huawei.system.BuildEx.getOsBrand 含 "Harmony"）。 */
+    private static boolean isHarmonyOs() {
+        try {
+            Class<?> cls = Class.forName("com.huawei.system.BuildEx");
+            Object v = cls.getMethod("getOsBrand").invoke(null);
+            return v != null && v.toString().toLowerCase().contains("harmony");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 原版 pp1.b()：HarmonyOS 版本号（系统属性 hw_sc.build.platform.version）。 */
+    private static String harmonyVersion() {
+        try {
+            Class<?> cls = Class.forName("android.os.SystemProperties");
+            Object v = cls.getDeclaredMethod("get", String.class).invoke(null, "hw_sc.build.platform.version");
+            return v == null ? "" : v.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 原版 xh5.f()：系统名（HarmonyOS / Android）。 */
+    private static String deviceSystem() {
+        return isHarmonyOs() ? "HarmonyOS" : "Android";
+    }
+
+    /** 原版 xh5.c()：系统版本（HarmonyOS 版本，否则 Build.VERSION.RELEASE）。 */
+    private static String deviceSystemVersion() {
+        if (isHarmonyOs()) {
+            String hv = harmonyVersion();
+            if (!hv.isEmpty()) return hv;
+        }
+        return Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE;
+    }
+
     private static String nativeVersionName(Context ctx) {
         try {
             String v = Transform.INSTANCE.f(appCtx(ctx));
@@ -209,10 +257,11 @@ public final class Api27 {
         m.put("versionCode", 20260);
         m.put("versionName", "2.0.26");
         m.put("signatureMD5", "7F:C0:22:E6:7C:7D:2A:CC:C3:C8:77:0A:46:13:8D:C3");
-        m.put("brand", "HUAWEI");
-        m.put("model", "ARS-AL00");
-        m.put("system", "Android");
-        m.put("version", "10");
+        // 设备信息取运行机器的真实值（对齐原版 fe.a.a() → xh5.d()/e()/f()/c()）
+        m.put("brand", manufacturer());
+        m.put("model", deviceModel());
+        m.put("system", deviceSystem());
+        m.put("version", deviceSystemVersion());
         m.put("uniqueCode", uniqueCode(ctx));
         return m;
     }
@@ -657,7 +706,8 @@ public final class Api27 {
             conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("Accept", "application/json");
             addBaseHeaders(conn, ctx, s);
-            conn.setRequestProperty("model", "HUAWEI-ARS-AL00");
+            // 原版 kc.m() → lc.T(@Header("model")) 的默认值：xh5.d() + "-" + xh5.e()
+            conn.setRequestProperty("model", manufacturer() + "-" + deviceModel());
             conn.setFixedLengthStreamingMode(0);
             OutputStream os = conn.getOutputStream();
             os.flush();

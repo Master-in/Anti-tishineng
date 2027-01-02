@@ -790,6 +790,16 @@ private fun ProgressPanel(ui: RunUiState) {
         timeOk -> "已达标"
         else -> "未到合格时间"
     }
+    // 时间进度：
+    //  - 未到合格时间下限（startQualifiedTime）：进度条不走（0）；
+    //  - 落在下限~上限之间：从 0 匀速走到满格（(sec-下限)/(上限-下限)），上限随已跑距离放大时进度会跟着回退；
+    //  - 达到上限：满格；超过上限：满格且变红（timeOver → overColor）。
+    val timeFrac = when {
+        sec < secMin -> 0f
+        !hasMax -> 1f
+        sec >= secMax -> 1f
+        else -> (sec - secMin).toFloat() / (secMax - secMin).coerceAtLeast(1)
+    }
     val steps = ui.progSteps
     val stepsGoal = ui.progStepsTotal.coerceAtLeast(1)
     val stepsOk = steps >= stepsGoal
@@ -808,7 +818,7 @@ private fun ProgressPanel(ui: RunUiState) {
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            // 时间：进度到合格下限（startQualifiedTime）为满；落在合格区间内为已达标，超过上限为超时
+            // 时间：未到下限不走；下限→上限之间逐渐走满；到上限满格；超上限满格变红
             ProgressRow(
                 label = "时间",
                 status = timeStatus,
@@ -820,7 +830,7 @@ private fun ProgressPanel(ui: RunUiState) {
                 cur = TrackEngine.formatSportTime(sec.toLong()),
                 total = if (hasMax) minutesText(secMin) + "~" + minutesText(secMax) + " 分钟"
                         else minutesText(secMin) + " 分钟以上",
-                frac = sec.toFloat() / secMin,
+                frac = timeFrac,
                 barColor = when {
                     timeOver -> overColor
                     timeOk -> okColor
