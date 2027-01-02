@@ -65,6 +65,12 @@ public final class RunSession {
         this.speedMps = Math.max(0.0, Math.min(10.0, v));
     }
 
+    /** 运行中切换速度：基准步频同步更新并立刻生效（不用等每 20 秒一次的步频起伏节拍）。 */
+    public void setCadence(int c) {
+        this.cadence = c;
+        this.curCadence = c;
+    }
+
     public double speed() {
         return speedMps;
     }

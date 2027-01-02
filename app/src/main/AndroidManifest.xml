@@ -16,6 +16,9 @@
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- edge-to-edge（MainActivity.onCreate 调用 enableEdgeToEdge）：窗口不再被键盘 resize，
+             键盘高度通过 WindowInsets.ime 分发给 Compose；页面根容器用 safeDrawing 底部避让（含 ime），
+             底栏（Miuix FloatingNavigationBar 自带 navigationBars insets）留在原位、不随键盘上升。 -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

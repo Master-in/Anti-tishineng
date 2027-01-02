@@ -14,10 +14,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.location.AMapLocationClientOption
@@ -105,13 +106,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // edge-to-edge：状态栏/导航栏透明、内容铺满全屏。窗口不再被键盘压矮，
+        // 键盘高度通过 WindowInsets.ime 分发给 Compose；页面自己用 statusBarsPadding +
+        // safeDrawing 底部避让（含 ime），底栏由 Miuix FloatingNavigationBar 内部的
+        // navigationBars insets 定位（不含 ime），所以键盘弹出时底栏留在原位、不会上升。
+        // App 固定浅色主题 → SystemBarStyle.light（透明底 + 深色图标）。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
         sp = getSharedPreferences("rc3", MODE_PRIVATE)
         loadPrefs()
-        window.statusBarColor = Color.parseColor("#F6F6F6")
-        // 底栏已是岛状悬浮：系统导航栏区不再用白底遮罩，改为与页面同色并配浅色图标
-        window.navigationBarColor = Color.parseColor("#F6F6F6")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         ui.tab = 0
         syncUi()
         updateRunUi()
@@ -452,6 +457,70 @@ class MainActivity : ComponentActivity() {
 
     /* ============================ 跑步状态 ============================ */
 
+    /** 生效的“合格标准”（进度条与提交前校验共用）。 */
+    private data class Standard(
+        val startSec: Int,      // 合格时间下限（秒）
+        val endSec: Int,        // 合格时间上限（秒）；-1 = 不设上限
+        val rangeM: Double,     // 合格距离（米）
+        val steps: Int,         // 达标步数
+    )
+
+    /**
+     * 官方 u55.a.y0() / u55.c() / u55.b() 的“生效合格标准”：
+     *  - y0()：按配速（1000/speed 秒/公里）命中 speedRules 的 startSpeed~endSpeed 档位时，
+     *    startTime/endTime/distance/step 整组覆盖；未命中用 default*（缺失则保持规则原值）；
+     *  - c()：已跑距离超过目标距离后，合格时间上限 = ceil(endQualifiedTime × 已跑 ÷ 目标) 分钟；-1 = 不设上限；
+     *  - b()：isStepRecursion≠0 且超过目标距离时，达标步数 = ceil(step × 已跑 ÷ 目标)；否则恒为 step。
+     * 每次调用都按当前 speed / ranMeters 重算：运行中切换速度会即时切换档位，跑过目标距离后上限跟着放大。
+     */
+    private fun effectiveStandard(speed: Double, ranMeters: Double): Standard {
+        val rl = rule
+        var baseStartMin = rl?.optDouble("startQualifiedTime", 4.0) ?: 4.0
+        var baseEndMin = rl?.optDouble("endQualifiedTime", 20.0) ?: 20.0
+        var baseRangeKm = rl?.optDouble("totalRange", 1.0) ?: 1.0
+        var baseSteps = rl?.optInt("step", 1000) ?: 1000
+        val speedRules = rl?.optJSONArray("speedRules")
+        if (speedRules != null && speedRules.length() > 0) {
+            val paceSec = if (speed > 0.0) 1000.0 / speed else 0.0
+            var hit: JSONObject? = null
+            for (i in 0 until speedRules.length()) {
+                val it = speedRules.optJSONObject(i) ?: continue
+                val lo = it.optDouble("startSpeed", -1.0)
+                val hi = it.optDouble("endSpeed", -1.0)
+                if (lo >= 0.0 && hi >= 0.0 && paceSec >= Math.min(lo, hi) && paceSec <= Math.max(lo, hi)) {
+                    hit = it
+                    break
+                }
+            }
+            if (hit != null) {
+                baseStartMin = hit.optDouble("startTime", baseStartMin)
+                baseEndMin = hit.optDouble("endTime", baseEndMin)
+                baseRangeKm = hit.optDouble("distance", baseRangeKm)
+                baseSteps = hit.optInt("step", baseSteps)
+            } else if (rl != null) {
+                baseStartMin = rl.optDouble("defaultStartQualifiedTime", baseStartMin)
+                baseEndMin = rl.optDouble("defaultEndQualifiedTime", baseEndMin)
+                baseRangeKm = rl.optDouble("defaultTotalRange", baseRangeKm)
+                baseSteps = rl.optInt("defaultStep", baseSteps)
+            }
+        }
+        val goalRangeM = Math.max(0.0, baseRangeKm) * 1000.0
+        val startSec = Math.max(1, Math.round(Math.max(0.0, baseStartMin) * 60.0).toInt())
+        val endSec = when {
+            baseEndMin < 0.0 -> -1
+            goalRangeM > 0.0 && ranMeters > goalRangeM ->
+                Math.ceil(baseEndMin * ranMeters / goalRangeM).toInt() * 60
+            else -> Math.round(baseEndMin * 60.0).toInt()
+        }
+        val stepRecursion = rl?.optInt("isStepRecursion", 0) ?: 0
+        val goalSteps = if (stepRecursion != 0 && goalRangeM > 0.0 && ranMeters > goalRangeM) {
+            Math.ceil(baseSteps * ranMeters / goalRangeM).toInt()
+        } else {
+            baseSteps
+        }
+        return Standard(startSec, endSec, goalRangeM, Math.max(1, goalSteps))
+    }
+
     private fun updateRunUi() {
         val r = run
         if (r != null && (r.active || r.elapsedSec > 0)) {
@@ -460,23 +529,23 @@ class MainActivity : ComponentActivity() {
                 fence.outside -> "围栏：已偏离（暂停计时）"
                 else -> "围栏：区域内"
             }
+            // 顶部只显示节点 / 围栏 / 运行状态；时长、步数、距离由下面的达标进度条展示
             ui.runState = String.format(
                 Locale.US,
-                "时长 %s　距离 %.3f km\n速率 %.1f m/s　步数 %d　节点 %d/%d　%s\n%s",
-                TrackEngine.formatSportTime(r.elapsedSec.toLong()), r.distanceMeters / 1000.0,
-                r.speed(), r.totalSteps(), min(r.seg + 1, nodes.size), nodes.size,
+                "节点 %d/%d　%s\n%s",
+                min(r.seg + 1, nodes.size), nodes.size,
                 if (r.active) "运行中" else "已结束", fenceText
             )
-            val progTotal = GeoEngine.polylineLength(nodes)
-            val progSpeed = Math.max(0.1, r.speed())
-            val progSecTotal = Math.max(1, Math.round(progTotal / progSpeed).toInt())
+            // 达标进度：与提交前校验用同一份“生效合格标准”（规则 → speedRules 配速档位 → 随已跑距离动态放大）
+            val std = effectiveStandard(r.speed(), r.distanceMeters)
             ui.progShow = true
             ui.progSec = r.elapsedSec
-            ui.progSecTotal = progSecTotal
+            ui.progSecTotal = std.startSec
+            ui.progSecMax = if (std.endSec > 0) Math.max(std.startSec, std.endSec) else std.endSec
             ui.progSteps = r.totalSteps()
-            ui.progStepsTotal = Math.max(1, Math.round(r.cadence * (progSecTotal / 60.0)).toInt())
+            ui.progStepsTotal = Math.max(1, std.steps)
             ui.progDistM = r.distanceMeters.toFloat()
-            ui.progDistTotalM = progTotal.toFloat()
+            ui.progDistTotalM = std.rangeM.toFloat()
             if (curMarker != null && r.active) {
                 val p = r.position()
                 curMarker?.setPosition(GlLatLng(p.latitude, p.longitude))
@@ -522,8 +591,6 @@ class MainActivity : ComponentActivity() {
         ui.startText = "获取规则…"
         ui.runLog = "正在请求 exerciseSettingV2…"
         val useNodes = ArrayList(nodes)
-        val useSpeed = speedMps
-        val useCadence = cadenceFor(useSpeed)
         val useRunType = runType
         val first = useNodes[0]
         Thread({
@@ -552,7 +619,9 @@ class MainActivity : ComponentActivity() {
                 } catch (_: Throwable) {
                 }
                 try {
-                    run = RunSession(useNodes, useSpeed, useCadence, useRunType, System.currentTimeMillis())
+                    // 用“拿到规则这一瞬间”的当前速度/步频（准备期间用户可能又拖过速率滑块）
+                    val startSpeed = speedMps
+                    run = RunSession(useNodes, startSpeed, cadenceFor(startSpeed), useRunType, System.currentTimeMillis())
                 } catch (e: Exception) {
                     ui.runLog = "启动失败：$e"
                     return@runOnUiThread
@@ -660,8 +729,17 @@ class MainActivity : ComponentActivity() {
         if (identify.isEmpty()) return "缺少 identify"
         val dur = res.durationSec
         val dist = res.distanceMeters
-        if (dur < 240 || dur > 1200) return "时长 ${dur}s 不在 4~20 分钟"
-        if (dist < 1000 || dist > 2500) return "距离 ${Math.round(dist)}m 不在 1.0~2.5 km"
+        // 与进度条同一份“生效标准”：按当前速度档位（speedRules）+ 已跑距离（动态上限）计算，不写死 4~20 分钟 / 1000 步
+        val std = effectiveStandard(speedMps, dist)
+        if (dur < std.startSec) return "时长 ${dur}s 不足合格时间下限 ${std.startSec / 60} 分钟"
+        if (std.endSec > 0 && dur > std.endSec) {
+            return "时长 ${dur}s 超过合格时间上限 ${std.endSec / 60} 分钟（已跑 " +
+                String.format(Locale.US, "%.2f", dist / 1000.0) + " km 对应的动态上限）"
+        }
+        if (dist < std.rangeM) {
+            return "距离 ${Math.round(dist)}m 未达合格距离 " + String.format(Locale.US, "%.2f", std.rangeM / 1000.0) + " km"
+        }
+        if (dist > 2500) return "距离 ${Math.round(dist)}m 超过 2.5 km"
         var limit = 3.33
         try {
             val ls = rule?.optString("limitSpeed", "") ?: ""
@@ -679,7 +757,7 @@ class MainActivity : ComponentActivity() {
         }
         var totalSteps = 0
         for (s in res.steps) totalSteps += s ?: 0
-        if (totalSteps < 1000) return "步数 $totalSteps < 1000"
+        if (totalSteps < std.steps) return "步数 $totalSteps < 达标步数 ${std.steps}"
         for (i in 0 until res.steps.size - 1) {
             val cad = res.steps[i] ?: 0
             if (cad < 80 || cad > 300) return "第 ${i + 1} 分钟步频 $cad 不在 80~300"
@@ -963,10 +1041,12 @@ class MainActivity : ComponentActivity() {
     fun saveSpeed(v: Double) {
         speedMps = v
         run?.setSpeed(v)
-        run?.cadence = cadenceFor(v)   // 步长随速度变化：由设定速度换算基准步频
+        run?.setCadence(cadenceFor(v))   // 步长随速度变化：由设定速度换算基准步频，并立即生效
         ui.speedMps = v.toFloat()
         ui.speedText = String.format(Locale.US, "%.1f m/s", v)
         sp.edit().putFloat("speedMps", v.toFloat()).apply()
+        // 运行中切换速度：马上按新速度重算达标进度与 speedRules 配速档位（下限/上限/目标距离/目标步数），不等下一 tick
+        if (run?.active == true) updateRunUi()
     }
 
     /**

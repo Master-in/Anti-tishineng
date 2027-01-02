@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,7 +76,10 @@ fun RunCraftApp(act: MainActivity) {
     val ui = act.ui
     HarmonyMiuixTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
-            // 页面铺满整屏，岛浮在最上层：岛两侧仍然显示页面内容（不再被底栏占位截断）
+            // edge-to-edge：页面铺满整屏（含状态栏/导航栏/键盘区域），岛浮在最上层。
+            // 底栏（Miuix FloatingNavigationBar）内部自带 windowInsetsPadding(navigationBars ∪ cutout)，
+            // 贴在导航栏上方；不含 ime → 键盘弹出时底栏保持原位（被键盘盖住）。
+            // 页面内容则用 statusBarsPadding + safeDrawing 底部 inset（导航栏 ∪ ime）自己避让键盘。
             Box(Modifier.fillMaxSize()) {
                 when (ui.tab) {
                     0 -> RunPage(act)
@@ -134,6 +143,8 @@ private fun RunPage(act: MainActivity) {
     Column(
         Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp),
     ) {
@@ -233,6 +244,8 @@ private fun AccountPage(act: MainActivity) {
     Column(
         Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp),
     ) {
@@ -487,6 +500,8 @@ private fun SettingsPage(act: MainActivity) {
     Column(
         Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp),
     ) {
@@ -641,6 +656,27 @@ private fun SettingsPage(act: MainActivity) {
 private fun ProgressPanel(ui: RunUiState) {
     val barColor = MiuixTheme.colorScheme.primary
     val trackColor = Color(0xFFE8E8ED)
+    val okColor = Color(0xFF34C759)
+    val overColor = Color(0xFFFF3B30)
+
+    val sec = ui.progSec
+    val secMin = ui.progSecTotal.coerceAtLeast(1)
+    val secMax = Math.max(ui.progSecMax, 0)          // 0 表示规则不设上限（endQualifiedTime = -1）
+    val hasMax = secMax > 0
+    val timeOver = hasMax && sec > secMax
+    val timeOk = sec >= secMin && (!hasMax || sec <= secMax)
+    val timeStatus = when {
+        timeOver -> "超出合格时间"
+        timeOk -> "已达标"
+        else -> "未到合格时间"
+    }
+    val steps = ui.progSteps
+    val stepsGoal = ui.progStepsTotal.coerceAtLeast(1)
+    val stepsOk = steps >= stepsGoal
+    val distM = ui.progDistM
+    val distGoalM = ui.progDistTotalM.coerceAtLeast(1f)
+    val distOk = distM >= distGoalM
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -652,42 +688,80 @@ private fun ProgressPanel(ui: RunUiState) {
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
+            // 时间：进度到合格下限（startQualifiedTime）为满；落在合格区间内为已达标，超过上限为超时
             ProgressRow(
                 label = "时间",
-                cur = TrackEngine.formatSportTime(ui.progSec.toLong()),
-                total = TrackEngine.formatSportTime(ui.progSecTotal.toLong()),
-                frac = ui.progSec.toFloat() / maxOf(1, ui.progSecTotal),
-                barColor = barColor, trackColor = trackColor,
+                status = timeStatus,
+                statusColor = when {
+                    timeOver -> overColor
+                    timeOk -> okColor
+                    else -> Muted
+                },
+                cur = TrackEngine.formatSportTime(sec.toLong()),
+                total = if (hasMax) minutesText(secMin) + "~" + minutesText(secMax) + " 分钟"
+                        else minutesText(secMin) + " 分钟以上",
+                frac = sec.toFloat() / secMin,
+                barColor = when {
+                    timeOver -> overColor
+                    timeOk -> okColor
+                    else -> barColor
+                },
+                trackColor = trackColor,
             )
             Spacer(Modifier.height(10.dp))
+            // 步数：服务器下发的合格步数 step
             ProgressRow(
                 label = "步数",
-                cur = ui.progSteps.toString(),
-                total = ui.progStepsTotal.toString(),
-                frac = ui.progSteps.toFloat() / maxOf(1, ui.progStepsTotal),
-                barColor = barColor, trackColor = trackColor,
+                status = if (stepsOk) "已达标" else "未达标",
+                statusColor = if (stepsOk) okColor else Muted,
+                cur = steps.toString(),
+                total = "$stepsGoal 步",
+                frac = steps.toFloat() / stepsGoal,
+                barColor = if (stepsOk) okColor else barColor,
+                trackColor = trackColor,
             )
             Spacer(Modifier.height(10.dp))
+            // 公里：服务器下发的合格距离 totalRange（km）
             ProgressRow(
                 label = "公里",
-                cur = String.format(Locale.US, "%.3f", ui.progDistM / 1000.0),
-                total = String.format(Locale.US, "%.3f", ui.progDistTotalM / 1000.0),
-                frac = ui.progDistM / maxOf(1f, ui.progDistTotalM),
-                barColor = barColor, trackColor = trackColor,
+                status = if (distOk) "已达标" else "未达标",
+                statusColor = if (distOk) okColor else Muted,
+                cur = String.format(Locale.US, "%.3f", distM / 1000.0),
+                total = String.format(Locale.US, "%.3f km", distGoalM / 1000.0),
+                frac = distM / distGoalM,
+                barColor = if (distOk) okColor else barColor,
+                trackColor = trackColor,
             )
         }
     }
 }
 
+/** 合格时间（秒）→ 分钟文本：整分钟不带小数（4、20），否则保留 1 位（如 4.5）。 */
+private fun minutesText(sec: Int): String =
+    if (sec % 60 == 0) (sec / 60).toString() else String.format(Locale.US, "%.1f", sec / 60.0)
+
 @Composable
-private fun ProgressRow(label: String, cur: String, total: String, frac: Float, barColor: Color, trackColor: Color) {
+private fun ProgressRow(
+    label: String,
+    cur: String,
+    total: String,
+    frac: Float,
+    barColor: Color,
+    trackColor: Color,
+    status: String? = null,
+    statusColor: Color = Muted,
+) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = label, style = MiuixTheme.textStyles.body1)
+            if (status != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(text = status, style = MiuixTheme.textStyles.footnote1, color = statusColor)
+            }
+            Spacer(Modifier.weight(1f))
             Text(text = "$cur / $total", style = MiuixTheme.textStyles.body2, color = Muted)
         }
         Spacer(Modifier.height(4.dp))

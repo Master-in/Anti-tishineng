@@ -23,14 +23,15 @@ class RunUiState {
     var mapKey by mutableStateOf("")
     var mapEpoch by mutableIntStateOf(0)
 
-    /* 跑步进度面板：时间 / 步数 / 公里 三行进度条 */
+    /* 达标进度面板：时间 / 步数 / 公里 三行；进度目标取服务器下发规则的合格标准（不是整条路线全程） */
     var progShow by mutableStateOf(false)
-    var progSec by mutableIntStateOf(0)
-    var progSecTotal by mutableIntStateOf(1)
-    var progSteps by mutableIntStateOf(0)
-    var progStepsTotal by mutableIntStateOf(1)
-    var progDistM by mutableFloatStateOf(0f)
-    var progDistTotalM by mutableFloatStateOf(1f)
+    var progSec by mutableIntStateOf(0)            // 当前已跑秒数
+    var progSecTotal by mutableIntStateOf(1)       // 合格时间下限（秒）：startQualifiedTime × 60
+    var progSecMax by mutableIntStateOf(1)         // 合格时间上限（秒）：endQualifiedTime × 60
+    var progSteps by mutableIntStateOf(0)          // 当前步数
+    var progStepsTotal by mutableIntStateOf(1)     // 合格步数：规则 step（如 1000 步）
+    var progDistM by mutableFloatStateOf(0f)       // 当前距离（米）
+    var progDistTotalM by mutableFloatStateOf(1f)  // 合格距离（米）：规则 totalRange（km）× 1000
 
     /* 今日里程进度 + 登录态检测 */
     var todayRangeKm by mutableFloatStateOf(0f)
