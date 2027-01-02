@@ -1,8 +1,13 @@
 package com.runcraft.app
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -13,6 +18,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -121,6 +128,8 @@ class MainActivity : ComponentActivity() {
         ui.tab = 0
         syncUi()
         updateRunUi()
+        // 安装结果广播：PackageInstaller session.commit 的 PendingIntent 回调
+        registerReceiver(installResultReceiver, IntentFilter(INSTALL_RESULT_ACTION), Context.RECEIVER_NOT_EXPORTED)
         setContent { RunCraftApp(this) }
     }
 
@@ -141,6 +150,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        try { unregisterReceiver(installResultReceiver) } catch (_: Throwable) { }
         releaseMap()
         super.onDestroy()
     }
@@ -814,6 +824,266 @@ class MainActivity : ComponentActivity() {
         return o
     }
 
+    /* ============================ 检查更新 / 流式安装 ============================ */
+
+    private var updateApkUrl = ""
+    private var updateApkSize = -1L
+    private var updateIdsigUrl = ""
+
+    /** 当前 App 的 versionName（如 3.1.1）。 */
+    fun currentVersionName(): String {
+        return try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    /** latest 是否比 current 新（按 . 分段比较数字）。 */
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        fun parts(s: String) = s.trim().removePrefix("v").removePrefix("V")
+            .split('.').map { p -> p.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+        val a = parts(latest)
+        val b = parts(current)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val d = (a.getOrNull(i) ?: 0) - (b.getOrNull(i) ?: 0)
+            if (d != 0) return d > 0
+        }
+        return false
+    }
+
+    /** 检查 GitHub Releases 是否有新版本。 */
+    fun checkForUpdate() {
+        if (ui.updateBusy) return
+        ui.updateBusy = true
+        ui.updateHasNew = false
+        ui.updateCanInstall = false
+        ui.updateProgress = 0
+        ui.updateStage = "checking"
+        ui.updateTag = ""
+        ui.updateNotes = ""
+        ui.updateMsg = "正在检查更新…"
+        Thread({
+            var msg = ""
+            try {
+                val conn = URL(UPDATE_API).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("User-Agent", "Anti-tishineng")
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                val code = conn.responseCode
+                if (code != 200) {
+                    msg = "检查更新失败：HTTP $code"
+                } else {
+                    val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                    // releases 列表：过滤 draft / prerelease，按版本号挑最大的一个（不依赖 latest 标记）
+                    val arr = JSONArray(body)
+                    var best: JSONObject? = null
+                    var bestTag = ""
+                    for (i in 0 until arr.length()) {
+                        val rel = arr.optJSONObject(i) ?: continue
+                        if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
+                        val tg = rel.optString("tag_name", "").trim()
+                        if (tg.isEmpty()) continue
+                        if (best == null || isNewerVersion(tg, bestTag)) {
+                            best = rel
+                            bestTag = tg
+                        }
+                    }
+                    val cur = currentVersionName()
+                    if (best == null) {
+                        msg = "检查更新失败：没有可用的 Release"
+                    } else if (isNewerVersion(bestTag, cur)) {
+                        val notes = best.optString("body", "").trim()
+                        var apkUrl = ""
+                        var apkSize = -1L
+                        var idsigUrl = ""
+                        val assets = best.optJSONArray("assets")
+                        if (assets != null) {
+                            for (i in 0 until assets.length()) {
+                                val a = assets.optJSONObject(i) ?: continue
+                                when (a.optString("name", "")) {
+                                    "app-release.apk" -> {
+                                        apkUrl = a.optString("browser_download_url", "")
+                                        apkSize = a.optLong("size", -1L)
+                                    }
+                                    "app-release.apk.idsig" -> idsigUrl = a.optString("browser_download_url", "")
+                                }
+                            }
+                        }
+                        updateApkUrl = apkUrl
+                        updateApkSize = apkSize
+                        updateIdsigUrl = idsigUrl
+                        runOnUiThread {
+                            ui.updateTag = bestTag
+                            ui.updateHasNew = true
+                            ui.updateCanInstall = apkUrl.isNotEmpty()
+                            ui.updateNotes = notes.take(400)
+                            ui.updateMsg = if (apkUrl.isNotEmpty()) "发现新版本 $bestTag（当前 v$cur）"
+                                           else "发现新版本 $bestTag，但 Release 里没有 app-release.apk"
+                        }
+                    } else {
+                        msg = "当前已是最新版本（v$cur，GitHub 最新 Release $bestTag）"
+                    }
+                }
+            } catch (e: Throwable) {
+                msg = "检查更新失败：" + (e.message ?: e.javaClass.simpleName)
+            }
+            runOnUiThread {
+                ui.updateBusy = false
+                ui.updateStage = ""
+                if (msg.isNotEmpty()) ui.updateMsg = msg
+            }
+        }, "rc3-update-check").start()
+    }
+
+    /** 打开 GitHub 下载地址（跟随 302 到 objects.githubusercontent.com）。 */
+    private fun openUpdateStream(url: String): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 20000
+        conn.readTimeout = 30000
+        conn.setRequestProperty("User-Agent", "Anti-tishineng")
+        return conn
+    }
+
+    /** 下载 v4 签名旁路文件（.idsig），保存到 filesDir/update 下。 */
+    private fun saveIdsig(url: String): File? {
+        if (url.isEmpty()) return null
+        return try {
+            val dir = File(filesDir, "update").apply { mkdirs() }
+            val dst = File(dir, "app-release.apk.idsig")
+            val conn = openUpdateStream(url)
+            try {
+                if (conn.responseCode == 200) {
+                    conn.inputStream.use { input -> FileOutputStream(dst).use { out -> input.copyTo(out) } }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            dst
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 下载更新：边下载边写入系统安装会话（PackageInstaller.Session.openWrite，流式写入），
+     * 再 commit 调起系统安装确认界面。v4 签名的 .idsig 一并下载保存（系统级增量/流式安装由系统安装器决定）。
+     */
+    fun installUpdate() {
+        if (ui.updateBusy) return
+        if (!ui.updateHasNew || updateApkUrl.isEmpty()) { toast("请先检查更新"); return }
+        if (!packageManager.canRequestPackageInstalls()) {
+            toast("请先允许「安装未知应用」")
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Throwable) { }
+            return
+        }
+        ui.updateBusy = true
+        ui.updateProgress = 0
+        ui.updateStage = "installing"
+        ui.updateMsg = "正在下载并写入安装会话…"
+        Thread({ doStreamInstall() }, "rc3-update-install").start()
+    }
+
+    private fun doStreamInstall() {
+        val apkUrl = updateApkUrl
+        val idsigUrl = updateIdsigUrl
+        var session: PackageInstaller.Session? = null
+        try {
+            val installer = applicationContext.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(packageName)
+            if (updateApkSize > 0) params.setSize(updateApkSize)
+            val sid = installer.createSession(params)
+            session = installer.openSession(sid)
+
+            val conn = openUpdateStream(apkUrl)
+            val code = conn.responseCode
+            if (code != 200) throw RuntimeException("下载失败：HTTP $code")
+            val total = if (updateApkSize > 0) updateApkSize else conn.contentLengthLong
+            val out = session.openWrite("base.apk", 0, total)
+            try {
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var read = 0L
+                    var lastReport = -1
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        read += n
+                        if (total > 0) {
+                            val pct = (read * 100 / total).toInt().coerceIn(0, 100)
+                            if (pct != lastReport) {
+                                lastReport = pct
+                                runOnUiThread { ui.updateProgress = pct }
+                            }
+                        }
+                    }
+                }
+                out.flush()
+                session.fsync(out)
+            } finally {
+                try { out.close() } catch (_: Throwable) { }
+                conn.disconnect()
+            }
+
+            // v4 签名旁路文件（.idsig）一起保存到 filesDir/update/
+            saveIdsig(idsigUrl)
+
+            val pi = PendingIntent.getBroadcast(
+                this, 0,
+                Intent(INSTALL_RESULT_ACTION).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            session.commit(pi.intentSender)
+            runOnUiThread { ui.updateMsg = "已提交安装，请在系统安装界面确认…" }
+        } catch (e: Throwable) {
+            try { session?.abandon() } catch (_: Throwable) { }
+            runOnUiThread {
+                ui.updateBusy = false
+                ui.updateStage = ""
+                ui.updateMsg = "安装失败：" + (e.message ?: e.javaClass.simpleName)
+            }
+        } finally {
+            try { session?.close() } catch (_: Throwable) { }
+        }
+    }
+
+    /** 系统安装结果广播（PackageInstaller commit 的 PendingIntent 回调）。 */
+    private val installResultReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirm != null) {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try { startActivity(confirm) } catch (_: Throwable) { }
+                    }
+                    ui.updateMsg = "等待在系统安装界面确认…"
+                }
+                PackageInstaller.STATUS_SUCCESS -> {
+                    ui.updateBusy = false
+                    ui.updateProgress = 100
+                    ui.updateStage = ""
+                    ui.updateMsg = "安装成功（重启应用后生效）"
+                }
+                else -> {
+                    val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+                    ui.updateBusy = false
+                    ui.updateStage = ""
+                    ui.updateMsg = "安装失败（status=$status）$detail"
+                }
+            }
+        }
+    }
+
     /* ============================ 账号 ============================ */
 
     fun doLogin(user: String, pass: String) {
@@ -1138,6 +1408,11 @@ class MainActivity : ComponentActivity() {
         private const val RUN_CADENCE_GAIN = 9.4
         private const val RUN_CADENCE_CAP_MPS = 5.0
         private const val RUN_CADENCE_CAP = 180.0
+
+        /** 检查更新：GitHub Releases 最新版本接口。 */
+        private const val UPDATE_API = "https://api.github.com/repos/Master-in/Anti-tishineng/releases?per_page=30"
+        /** 流式安装会话的结果广播（PackageInstaller commit 的 PendingIntent 回调）。 */
+        private const val INSTALL_RESULT_ACTION = "com.runcraft.app.INSTALL_RESULT"
 
     }
 }

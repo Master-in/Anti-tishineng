@@ -64,6 +64,16 @@ class RunUiState {
     var cadenceText by mutableStateOf("")
     var runType by mutableIntStateOf(1)
 
+    /* 设置页：检查更新 + 流式安装（PackageInstaller 会话边下载边写入） */
+    var updateBusy by mutableStateOf(false)       // 正在检查 / 下载安装中
+    var updateMsg by mutableStateOf("")           // 状态文字
+    var updateTag by mutableStateOf("")           // 最新版本 tag（如 v3.1.2）
+    var updateNotes by mutableStateOf("")         // Release 说明（截断）
+    var updateHasNew by mutableStateOf(false)     // 发现新版本
+    var updateCanInstall by mutableStateOf(false) // Release 里有 app-release.apk 可下载
+    var updateProgress by mutableIntStateOf(0)    // 下载/写入安装会话进度 0..100
+    var updateStage by mutableStateOf("")         // checking / installing / ""
+
     /** 会话/配置变更计数（用于触发账号页刷新）。 */
     var version by mutableIntStateOf(0)
 }

@@ -18,8 +18,8 @@ android {
         applicationId = "com.anti.tishineng"
         minSdk = 33
         targetSdk = 33
-        versionCode = 31001
-        versionName = "3.1.1"
+        versionCode = 31002
+        versionName = "3.1.2"
         ndk {
             // 现代设备均为 64 位；去掉 armeabi-v7a 可省约 9.7MB
             abiFilters.add("arm64-v8a")

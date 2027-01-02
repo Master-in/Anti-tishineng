@@ -558,6 +558,75 @@ private fun SettingsPage(act: MainActivity) {
     ) {
         PageTitle("设置")
 
+        // 检查更新（GitHub Releases；下载时把 APK 流式写入系统安装会话，同时保存 v4 签名 .idsig）
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("检查更新")
+            Hint("从 GitHub Releases 检查新版本；下载 APK 时直接流式写入系统安装会话（PackageInstaller），同时下载 v4 签名 .idsig。")
+            Text(
+                text = "当前版本：v" + act.currentVersionName(),
+                style = MiuixTheme.textStyles.body2,
+                color = Muted,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            if (ui.updateMsg.isNotEmpty()) {
+                Text(
+                    text = ui.updateMsg,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (ui.updateHasNew && ui.updateNotes.isNotEmpty()) {
+                Text(
+                    text = ui.updateNotes,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (ui.updateBusy && ui.updateStage == "installing") {
+                Text(
+                    text = "下载并写入安装会话：${ui.updateProgress}%",
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Button(
+                onClick = { act.checkForUpdate() },
+                enabled = !ui.updateBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                colors = primaryButtonColors(),
+            ) {
+                Text(
+                    if (ui.updateBusy && ui.updateStage == "checking") "检查中…" else "检查更新",
+                    style = MiuixTheme.textStyles.button,
+                )
+            }
+            if (ui.updateHasNew && ui.updateCanInstall) {
+                Button(
+                    onClick = { act.installUpdate() },
+                    enabled = !ui.updateBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    colors = primaryButtonColors(),
+                ) {
+                    Text(
+                        if (ui.updateBusy) "安装中…" else "下载并安装 ${ui.updateTag}",
+                        style = MiuixTheme.textStyles.button,
+                    )
+                }
+            }
+        }
+
         // 高德 Key
         var keyText by remember { mutableStateOf(ui.mapKey) }
         Card(
