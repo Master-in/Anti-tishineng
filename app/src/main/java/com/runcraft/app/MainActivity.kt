@@ -28,26 +28,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import com.amap.api.location.AMapLocationClient
-import com.amap.api.location.AMapLocationClientOption
-import com.amap.api.maps.AMap
-import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapView
-import com.amap.api.maps.MapsInitializer
-import com.amap.api.maps.model.BitmapDescriptorFactory
-import com.amap.api.maps.model.LatLng as GlLatLng
-import com.amap.api.maps.model.Marker
-import com.amap.api.maps.model.MarkerOptions
-import com.amap.api.maps.model.Polygon
-import com.amap.api.maps.model.PolygonOptions
-import com.amap.api.maps.model.Polyline
-import com.amap.api.maps.model.PolylineOptions
+import androidx.lifecycle.lifecycleScope
+import com.amap.api.maps2d.AMap
+import com.amap.api.maps2d.CameraUpdateFactory
+import com.amap.api.maps2d.MapView
+import com.amap.api.maps2d.model.BitmapDescriptorFactory
+import com.amap.api.maps2d.model.LatLng as GlLatLng
+import com.amap.api.maps2d.model.Polygon
+import com.amap.api.maps2d.model.PolygonOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -77,9 +73,9 @@ class MainActivity : ComponentActivity() {
     /* 地图 */
     private var mapView: MapView? = null
     private var aMap: AMap? = null
-    private var curMarker: Marker? = null
-    private var trace: Polyline? = null
-    private val nodeMarkers = ArrayList<Marker>()
+    private val initialLocation = InitialMapLocation()
+    private var arrow: PositionArrow? = null
+    private var routeOverlay: RouteOverlay? = null
     private val fencePolys = ArrayList<Polygon>()
     private var mapKeyInUse = ""
 
@@ -127,7 +123,10 @@ class MainActivity : ComponentActivity() {
         loadPrefs()
         ui.tab = 0
         syncUi()
+        if (ui.loginUser.isEmpty()) ui.loginUser = session.userNumber
         updateRunUi()
+        // 启动时若已有登录态，加载一次账号数据（之后切 tab 不再重复请求，账号数据保留在 RunUiState）
+        if (ui.loggedIn) refreshStats()
         // 安装结果广播：PackageInstaller session.commit 的 PendingIntent 回调
         registerReceiver(installResultReceiver, IntentFilter(INSTALL_RESULT_ACTION), Context.RECEIVER_NOT_EXPORTED)
         setContent { RunCraftApp(this) }
@@ -144,6 +143,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        initialLocation.cancel()
         mapView?.onPause()
         savePrefs()
     }
@@ -223,19 +223,17 @@ class MainActivity : ComponentActivity() {
         if (mapView != null && key == mapKeyInUse) return mapView
         releaseMap()
         try {
-            MapsInitializer.updatePrivacyShow(applicationContext, true, true)
-            MapsInitializer.updatePrivacyAgree(applicationContext, true)
-            MapsInitializer.initialize(applicationContext)
-            MapsInitializer.setApiKey(key)
+            initializeMap(key)
             val mv = MapView(this)
-            mv.onCreate(null)
             mapView = mv
+            mv.onCreate(null)
+            if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED) mv.onResume()
             mapKeyInUse = key
             val am = mv.map
             aMap = am
+            routeOverlay = RouteOverlay(am, dp(4).toFloat())
+            arrow = PositionArrow(am) { BitmapDescriptorFactory.fromBitmap(makeRunArrowBitmap(dp(34))) }
             am.uiSettings.setZoomControlsEnabled(false)
-            am.uiSettings.setRotateGesturesEnabled(false)
-            am.uiSettings.setTiltGesturesEnabled(false)
             am.uiSettings.setMyLocationButtonEnabled(false)
             am.setOnMapClickListener(object : AMap.OnMapClickListener {
                 override fun onMapClick(p0: GlLatLng?) {
@@ -244,9 +242,10 @@ class MainActivity : ComponentActivity() {
                 }
             })
             redrawMap()
-            requestMiniLocate()
+            if (nodes.isEmpty()) requestMiniLocate()
             return mv
         } catch (t: Throwable) {
+            releaseMap()
             ui.runLog = "地图初始化失败：$t"
             return null
         }
@@ -274,43 +273,46 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startMiniLocate() {
-        if (aMap == null) return
+        val map = aMap ?: return
+        if (nodes.isNotEmpty() || isFinishing || isDestroyed) return
         try {
-            val key = sp.getString("mapKey", "")?.trim() ?: ""
-            AMapLocationClient.updatePrivacyShow(applicationContext, true, true)
-            AMapLocationClient.updatePrivacyAgree(applicationContext, true)
-            AMapLocationClient.setApiKey(key)
-            val c = AMapLocationClient(applicationContext)
-            val opt = AMapLocationClientOption()
-            opt.setOnceLocation(true)
-            opt.setNeedAddress(false)
-            opt.setGpsFirst(true)
-            opt.setLocationPurpose(AMapLocationClientOption.AMapLocationPurpose.Sport)
-            c.setLocationOption(opt)
-            c.setLocationListener { loc ->
-                if (loc == null || loc.errorCode != 0 || aMap == null) return@setLocationListener
-                runOnUiThread {
-                    if (aMap != null && (nodes.isEmpty() || curMarker == null)) {
-                        aMap?.moveCamera(
-                            CameraUpdateFactory.newLatLngZoom(GlLatLng(loc.latitude, loc.longitude), 17f)
-                        )
-                    }
+            initialLocation.start(this) { point ->
+                if (map === aMap && nodes.isEmpty() && !isFinishing) {
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(point, 17f))
                 }
             }
-            c.startLocation()
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            toast("定位启动失败，可手动移动地图")
         }
     }
 
-    fun releaseMapForCompose() {
+    fun clearMapCache() {
+        if (ui.mapCacheBusy) return
+        ui.mapCacheBusy = true
+        ui.mapCacheMessage = ""
+        // 清理入口在设置页。释放隐藏的地图，清理期间不允许重新创建。
         releaseMap()
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { appStorage().clearMapCache() }
+                ui.mapCacheMessage = "已清理地图缓存。"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ui.mapCacheMessage = "地图缓存清理失败，请稍后重试。"
+            } finally {
+                ui.mapEpoch++
+                ui.mapCacheBusy = false
+                ui.storageRevision++
+            }
+        }
     }
 
     private fun releaseMap() {
-        nodeMarkers.clear()
+        initialLocation.cancel()
+        routeOverlay = null
         fencePolys.clear()
-        curMarker = null
-        trace = null
+        arrow = null
         aMap = null
         mapView?.let {
             try {
@@ -324,7 +326,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 迷你地图“当前位置”图标：白色圆底 + 主色描边 + 指向箭头。 */
-    private fun makeRunArrowBitmap(sizePx: Int, bearing: Float): Bitmap {
+    private fun makeRunArrowBitmap(sizePx: Int): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cx = sizePx / 2f
@@ -340,8 +342,6 @@ class MainActivity : ComponentActivity() {
         p.color = 0xFF3482FF.toInt()
         c.drawCircle(cx, cy, sizePx * 0.34f, p)
         p.style = Paint.Style.FILL
-        c.save()
-        c.rotate(bearing, cx, cy)
         val path = Path()
         path.moveTo(cx, cy - sizePx * 0.24f)
         path.lineTo(cx + sizePx * 0.17f, cy + sizePx * 0.21f)
@@ -349,16 +349,14 @@ class MainActivity : ComponentActivity() {
         path.lineTo(cx - sizePx * 0.17f, cy + sizePx * 0.21f)
         path.close()
         c.drawPath(path, p)
-        c.restore()
         return bmp
     }
 
     /** 当前前进方向（0=正北，顺时针度）。 */
-    private fun currentBearing(): Float {
+    private fun currentBearing(from: LatLng): Float {
         val r = run
         if (r == null || nodes.size < 2) return 0f
         val idx = min(r.seg + 1, nodes.size - 1)
-        val from = r.position()
         val to = nodes[idx]
         var dLat = to.latitude - from.latitude
         var dLng = to.longitude - from.longitude
@@ -373,40 +371,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun redrawMap() {
-        val am = aMap ?: return
-        for (m in nodeMarkers) m.remove()
-        nodeMarkers.clear()
-        trace?.remove()
-        trace = null
-        curMarker?.remove()
-        curMarker = null
-        val po = PolylineOptions()
-        for (i in nodes.indices) {
-            val p = nodes[i]
-            val gl = GlLatLng(p.latitude, p.longitude)
-            po.add(gl)
-            nodeMarkers.add(
-                am.addMarker(
-                    MarkerOptions().position(gl).title((i + 1).toString())
-                        .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
-                )
-            )
-        }
-        if (nodes.isNotEmpty()) {
-            po.width(dp(4).toFloat()).color(0xFF3482FF.toInt())
-            trace = am.addPolyline(po)
-            val first = run?.position() ?: nodes[0]
-            curMarker = am.addMarker(
-                MarkerOptions()
-                    .position(GlLatLng(first.latitude, first.longitude))
-                    .icon(BitmapDescriptorFactory.fromBitmap(makeRunArrowBitmap(dp(34), currentBearing())))
-                    .anchor(0.5f, 0.5f)
-                    .title("当前位置")
-            )
-            am.moveCamera(CameraUpdateFactory.newLatLngZoom(GlLatLng(first.latitude, first.longitude), 17f))
+        routeOverlay?.update(nodes) ?: return
+        if (nodes.isEmpty()) {
+            arrow?.remove()
+        } else {
+            updateMapArrow(run?.position() ?: nodes.first(), recenter = true)
         }
         drawFenceOnMap()
-        updateRunUi()
+    }
+
+    private fun updateMapArrow(position: LatLng, recenter: Boolean = false) {
+        val center = arrow?.update(position, currentBearing(position), recenter) ?: return
+        aMap?.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 17f))
     }
 
     /** 电子围栏：进入恢复 / 离开暂停。 */
@@ -552,15 +528,8 @@ class MainActivity : ComponentActivity() {
             ui.progStepsTotal = Math.max(1, std.steps)
             ui.progDistM = r.distanceMeters.toFloat()
             ui.progDistTotalM = std.rangeM.toFloat()
-            if (curMarker != null && r.active) {
-                val p = r.position()
-                curMarker?.setPosition(GlLatLng(p.latitude, p.longitude))
-                curMarker?.setIcon(
-                    BitmapDescriptorFactory.fromBitmap(makeRunArrowBitmap(dp(34), currentBearing()))
-                )
-                aMap?.moveCamera(
-                    CameraUpdateFactory.newLatLngZoom(GlLatLng(p.latitude, p.longitude), 17f)
-                )
+            if (arrow != null && nodes.isNotEmpty() && r.active) {
+                updateMapArrow(r.position())
             }
         } else {
             ui.progShow = false
@@ -824,7 +793,6 @@ class MainActivity : ComponentActivity() {
 
     private var updateApkUrl = ""
     private var updateApkSize = -1L
-    private var updateIdsigUrl = ""
 
     /** 当前 App 的 versionName（如 3.1.1）。 */
     fun currentVersionName(): String {
@@ -893,23 +861,19 @@ class MainActivity : ComponentActivity() {
                         val notes = best.optString("body", "").trim()
                         var apkUrl = ""
                         var apkSize = -1L
-                        var idsigUrl = ""
                         val assets = best.optJSONArray("assets")
                         if (assets != null) {
                             for (i in 0 until assets.length()) {
                                 val a = assets.optJSONObject(i) ?: continue
-                                when (a.optString("name", "")) {
-                                    "app-release.apk" -> {
-                                        apkUrl = a.optString("browser_download_url", "")
-                                        apkSize = a.optLong("size", -1L)
-                                    }
-                                    "app-release.apk.idsig" -> idsigUrl = a.optString("browser_download_url", "")
+                                if (a.optString("name") == "app-release.apk") {
+                                    apkUrl = a.optString("browser_download_url", "")
+                                    apkSize = a.optLong("size", -1L)
+                                    break
                                 }
                             }
                         }
                         updateApkUrl = apkUrl
                         updateApkSize = apkSize
-                        updateIdsigUrl = idsigUrl
                         runOnUiThread {
                             ui.updateTag = bestTag
                             ui.updateHasNew = true
@@ -943,29 +907,9 @@ class MainActivity : ComponentActivity() {
         return conn
     }
 
-    /** 下载 v4 签名旁路文件（.idsig），保存到 filesDir/update 下。 */
-    private fun saveIdsig(url: String): File? {
-        if (url.isEmpty()) return null
-        return try {
-            val dir = File(filesDir, "update").apply { mkdirs() }
-            val dst = File(dir, "app-release.apk.idsig")
-            val conn = openUpdateStream(url)
-            try {
-                if (conn.responseCode == 200) {
-                    conn.inputStream.use { input -> FileOutputStream(dst).use { out -> input.copyTo(out) } }
-                }
-            } finally {
-                conn.disconnect()
-            }
-            dst
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     /**
      * 下载更新：边下载边写入系统安装会话（PackageInstaller.Session.openWrite，流式写入），
-     * 再 commit 调起系统安装确认界面。v4 签名的 .idsig 一并下载保存（系统级增量/流式安装由系统安装器决定）。
+     * 普通完整安装只提交 APK，不额外下载未被会话使用的增量安装附件。
      */
     fun installUpdate() {
         if (ui.updateBusy) return
@@ -986,7 +930,6 @@ class MainActivity : ComponentActivity() {
 
     private fun doStreamInstall() {
         val apkUrl = updateApkUrl
-        val idsigUrl = updateIdsigUrl
         var session: PackageInstaller.Session? = null
         try {
             val installer = applicationContext.packageManager.packageInstaller
@@ -1026,9 +969,6 @@ class MainActivity : ComponentActivity() {
                 try { out.close() } catch (_: Throwable) { }
                 conn.disconnect()
             }
-
-            // v4 签名旁路文件（.idsig）一起保存到 filesDir/update/
-            saveIdsig(idsigUrl)
 
             val pi = PendingIntent.getBroadcast(
                 this, 0,
@@ -1157,135 +1097,7 @@ class MainActivity : ComponentActivity() {
     /* ============================ 学校选择 / 设置 ============================ */
 
     fun openSchoolDialog() {
-        ui.schoolKeyword = ""
-        ui.schoolMsg = "先输入学校名，再点搜索"
-        ui.schoolResults = emptyList()
         ui.schoolDialog = true
-    }
-
-    fun searchSchool(keyword: String) {
-        val kw = keyword.trim()
-        if (kw.length < 2) {
-            ui.schoolMsg = "请输入至少 2 个字"
-            return
-        }
-        ui.schoolMsg = "搜索中…"
-        ui.schoolResults = emptyList()
-        Thread({
-            val all = loadSchoolDirectory()
-            val hits = all.filter { it.name.contains(kw) }
-            runOnUiThread {
-                ui.schoolResults = hits.take(80)
-                ui.schoolMsg = when {
-                    all.isEmpty() -> "学校目录获取失败（网络）"
-                    hits.isEmpty() -> "未找到「$kw」（目录共 ${all.size} 所）"
-                    else -> "找到 ${hits.size} 所学校"
-                }
-            }
-        }, "rc3-school").start()
-    }
-
-    /* ---- 学校目录：/app/searchSchool 已 404，改用 m.boxkj.com 的省份+学校接口，本地缓存后按名字过滤 ---- */
-
-    private fun loadSchoolDirectory(): List<Api27.School> {
-        val f = File(filesDir, "schools.json")
-        if (f.exists() && f.length() > 100) {
-            try {
-                return parseSchoolDir(f.readText(Charsets.UTF_8))
-            } catch (_: Throwable) {
-            }
-        }
-        val list = fetchSchoolDirectory()
-        if (list.isNotEmpty()) {
-            try {
-                f.writeText(serializeSchoolDir(list), Charsets.UTF_8)
-            } catch (_: Throwable) {
-            }
-        }
-        return list
-    }
-
-    private fun parseSchoolDir(json: String): List<Api27.School> {
-        val arr = JSONArray(json)
-        val out = ArrayList<Api27.School>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val s = Api27.School()
-            s.id = o.optString("id")
-            s.code = o.optString("code")
-            s.name = o.optString("name")
-            s.url = o.optString("url")
-            s.openId = o.optString("openId")
-            s.province = o.optString("province")
-            out.add(s)
-        }
-        return out
-    }
-
-    private fun serializeSchoolDir(list: List<Api27.School>): String {
-        val arr = JSONArray()
-        for (s in list) {
-            val o = JSONObject()
-            o.put("id", s.id)
-            o.put("code", s.code)
-            o.put("name", s.name)
-            o.put("url", s.url)
-            o.put("openId", s.openId)
-            o.put("province", s.province)
-            arr.put(o)
-        }
-        return arr.toString()
-    }
-
-    private fun fetchSchoolDirectory(): List<Api27.School> {
-        val out = ArrayList<Api27.School>()
-        val provs = JSONObject(
-            httpPostForm("https://m.boxkj.com/app/province/findAllProvince", "")
-        ).optJSONArray("data") ?: return out
-        for (i in 0 until provs.length()) {
-            val p = provs.getJSONObject(i)
-            val pid = p.optString("province_id")
-            val pname = p.optString("province_name")
-            try {
-                val body = httpPostForm(
-                    "https://m.boxkj.com/app/sch/listSchoolByProvinceId",
-                    "provinceId=" + URLEncoder.encode(pid, "UTF-8")
-                )
-                val arr = JSONObject(body).optJSONArray("data") ?: continue
-                for (j in 0 until arr.length()) {
-                    val o = arr.getJSONObject(j)
-                    val s = Api27.School()
-                    s.id = o.optString("school_id")
-                    s.code = o.optString("schoolCode")
-                    s.name = o.optString("school_name")
-                    val lan = o.optString("lan_url")
-                    s.url = if (lan.isNotEmpty()) lan else o.optString("school_url")
-                    s.openId = o.optString("openId")
-                    s.province = pname
-                    out.add(s)
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        return out
-    }
-
-    private fun httpPostForm(url: String, form: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 15000
-            conn.readTimeout = 15000
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            conn.setRequestProperty("User-Agent", "okhttp/4.9.0")
-            conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val ins = if (code in 200..299) conn.inputStream else conn.errorStream
-            return ins?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        } finally {
-            conn.disconnect()
-        }
     }
 
     fun pickSchool(s: Api27.School) {
@@ -1300,13 +1112,12 @@ class MainActivity : ComponentActivity() {
         ui.schoolDialog = false
     }
 
-    fun saveSpeed(v: Double) {
+    fun changeSpeed(v: Double) {
         speedMps = v
         run?.setSpeed(v)
         run?.setCadence(cadenceFor(v))   // 步长随速度变化：由设定速度换算基准步频，并立即生效
         ui.speedMps = v.toFloat()
         ui.speedText = String.format(Locale.US, "%.1f m/s", v)
-        sp.edit().putFloat("speedMps", v.toFloat()).apply()
         // 运行中切换速度：马上按新速度重算达标进度与 speedRules 配速档位（下限/上限/目标距离/目标步数），不等下一 tick
         if (run?.active == true) updateRunUi()
     }
@@ -1334,6 +1145,10 @@ class MainActivity : ComponentActivity() {
         return Math.round(spm).toInt().coerceAtLeast(1)
     }
 
+    fun persistSpeed() {
+        sp.edit().putFloat("speedMps", speedMps.toFloat()).apply()
+    }
+
     fun saveRunType(t: Int) {
         runType = t
         ui.runType = t
@@ -1345,10 +1160,7 @@ class MainActivity : ComponentActivity() {
         ui.mapKey = k
         if (k.isNotEmpty()) {
             try {
-                MapsInitializer.updatePrivacyShow(applicationContext, true, true)
-                MapsInitializer.updatePrivacyAgree(applicationContext, true)
-                MapsInitializer.initialize(applicationContext)
-                MapsInitializer.setApiKey(k)
+                initializeMap(k)
             } catch (t: Throwable) {
                 toast("高德初始化失败：$t")
             }

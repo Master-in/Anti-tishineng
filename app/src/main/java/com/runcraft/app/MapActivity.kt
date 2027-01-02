@@ -31,20 +31,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.amap.api.location.AMapLocationClient
-import com.amap.api.location.AMapLocationClientOption
-import com.amap.api.maps.AMap
-import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapView
-import com.amap.api.maps.MapsInitializer
-import com.amap.api.maps.model.BitmapDescriptorFactory
-import com.amap.api.maps.model.LatLng as GlLatLng
-import com.amap.api.maps.model.Marker
-import com.amap.api.maps.model.MarkerOptions
-import com.amap.api.maps.model.Polygon
-import com.amap.api.maps.model.PolygonOptions
-import com.amap.api.maps.model.Polyline
-import com.amap.api.maps.model.PolylineOptions
+import com.amap.api.maps2d.AMap
+import com.amap.api.maps2d.CameraUpdateFactory
+import com.amap.api.maps2d.MapView
+import com.amap.api.maps2d.model.LatLng as GlLatLng
+import com.amap.api.maps2d.model.Polygon
+import com.amap.api.maps2d.model.PolygonOptions
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -71,12 +63,10 @@ class MapActivity : ComponentActivity() {
     private lateinit var sp: SharedPreferences
     private var mapView: MapView? = null
     private var aMap: AMap? = null
-    private var locClient: AMapLocationClient? = null
-    private var firstFix = true
+    private val initialLocation = InitialMapLocation()
 
     private val nodes = ArrayList<LatLng>()
-    private val markers = ArrayList<Marker>()
-    private var polyline: Polyline? = null
+    private var routeOverlay: RouteOverlay? = null
     private val fencePolys = ArrayList<Polygon>()
 
     private var countText by mutableStateOf("")
@@ -194,20 +184,17 @@ class MapActivity : ComponentActivity() {
     private fun createMapView(): MapView {
         val key = sp.getString("mapKey", "")?.trim() ?: ""
         try {
-            MapsInitializer.updatePrivacyShow(applicationContext, true, true)
-            MapsInitializer.updatePrivacyAgree(applicationContext, true)
-            MapsInitializer.initialize(applicationContext)
-            MapsInitializer.setApiKey(key)
+            initializeMap(key)
         } catch (_: Throwable) {
         }
         val mv = MapView(this)
         mv.onCreate(null)
+        if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED) mv.onResume()
         mapView = mv
         val am = mv.map
         aMap = am
+        routeOverlay = RouteOverlay(am, dp(4).toFloat())
         am.uiSettings.setZoomControlsEnabled(false)
-        am.uiSettings.setRotateGesturesEnabled(false)
-        am.uiSettings.setTiltGesturesEnabled(false)
         am.uiSettings.setMyLocationButtonEnabled(false)
         am.setOnMapLoadedListener { refresh() }
 
@@ -220,7 +207,8 @@ class MapActivity : ComponentActivity() {
         am.moveCamera(CameraUpdateFactory.newLatLngZoom(GlLatLng(lat, lng), 17f))
 
         refresh()
-        requestLocate()
+        drawFence(am)
+        if (nodes.isEmpty()) requestLocate()
         return mv
     }
 
@@ -246,36 +234,15 @@ class MapActivity : ComponentActivity() {
     }
 
     private fun startLocate() {
-        if (!firstFix) return
+        val map = aMap ?: return
+        if (nodes.isNotEmpty() || isFinishing || isDestroyed) return
         try {
-            val key = sp.getString("mapKey", "")?.trim() ?: ""
-            AMapLocationClient.updatePrivacyShow(applicationContext, true, true)
-            AMapLocationClient.updatePrivacyAgree(applicationContext, true)
-            AMapLocationClient.setApiKey(key)
-            val c = AMapLocationClient(applicationContext)
-            val opt = AMapLocationClientOption()
-            opt.setOnceLocation(true)
-            opt.setNeedAddress(false)
-            opt.setGpsFirst(true)
-            opt.setLocationPurpose(AMapLocationClientOption.AMapLocationPurpose.Sport)
-            c.setLocationOption(opt)
-            c.setLocationListener { loc ->
-                if (loc == null || loc.errorCode != 0) return@setLocationListener
-                if (!firstFix) return@setLocationListener
-                firstFix = false
-                runOnUiThread {
-                    if (isFinishing || aMap == null) return@runOnUiThread
-                    // 有轨迹时保持轨迹视野（节点 + 蓝色围栏都在那里）；空白地图才用 GPS 位置
-                    if (nodes.isEmpty()) {
-                        aMap?.moveCamera(
-                            CameraUpdateFactory.newLatLngZoom(GlLatLng(loc.latitude, loc.longitude), 17f)
-                        )
-                    }
+            initialLocation.start(this) { point ->
+                if (map === aMap && nodes.isEmpty() && !isFinishing) {
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(point, 17f))
                 }
             }
-            c.startLocation()
-            locClient = c
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             Toast.makeText(this, "定位启动失败：$t", Toast.LENGTH_LONG).show()
         }
     }
@@ -301,30 +268,8 @@ class MapActivity : ComponentActivity() {
     }
 
     private fun refresh() {
-        val am = aMap ?: return
-        for (m in markers) m.remove()
-        markers.clear()
-        polyline?.remove()
-        polyline = null
-
-        val po = PolylineOptions()
-        for (i in nodes.indices) {
-            val p = nodes[i]
-            val gl = GlLatLng(p.latitude, p.longitude)
-            po.add(gl)
-            markers.add(
-                am.addMarker(
-                    MarkerOptions().position(gl).title((i + 1).toString())
-                        .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
-                )
-            )
-        }
-        if (nodes.isNotEmpty()) {
-            po.width(dp(4).toFloat()).color(0xFF3482FF.toInt())
-            polyline = am.addPolyline(po)
-        }
+        routeOverlay?.update(nodes)
         countText = countLabel()
-        drawFence(am)
     }
 
     /** 蓝色多边形：电子围栏（来自服务器 getSetting 的 geofence，已存 prefs）。 */
@@ -364,13 +309,15 @@ class MapActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        initialLocation.cancel()
         mapView?.onPause()
     }
 
     override fun onDestroy() {
-        locClient?.stopLocation()
-        locClient?.onDestroy()
-        locClient = null
+        initialLocation.cancel()
+        routeOverlay = null
+        fencePolys.clear()
+        aMap = null
         try {
             mapView?.onDestroy()
         } catch (_: Throwable) {

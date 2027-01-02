@@ -51,15 +51,17 @@ class RunUiState {
     var deptId by mutableStateOf("")
     var schoolName by mutableStateOf("")
     var schoolLabel by mutableStateOf("")
+    /* 登录页输入（放这里而不是页面内 remember：切 tab 页面销毁重建后仍保留） */
+    var loginUser by mutableStateOf("")
+    var loginPass by mutableStateOf("")
 
     /* 学校选择弹层 */
     var schoolDialog by mutableStateOf(false)
-    var schoolKeyword by mutableStateOf("")
-    var schoolMsg by mutableStateOf("先输入学校名，再点搜索")
-    var schoolResults by mutableStateOf<List<Api27.School>>(emptyList())
-    var schoolSearching by mutableStateOf(false)
 
     /* 设置页 */
+    var mapCacheBusy by mutableStateOf(false)
+    var mapCacheMessage by mutableStateOf("")
+    var storageRevision by mutableIntStateOf(0)
     var cadence by mutableIntStateOf(170)
     var cadenceText by mutableStateOf("")
     var runType by mutableIntStateOf(1)

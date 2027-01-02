@@ -1,5 +1,6 @@
 package com.runcraft.app
 
+import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,12 +29,12 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -64,7 +65,11 @@ import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -209,7 +214,11 @@ private fun RunPage(act: MainActivity) {
             cornerRadius = 26.dp,
             insideMargin = PaddingValues(0.dp),
         ) {
-            if (key.isEmpty()) {
+            if (ui.mapCacheBusy) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("正在清理地图缓存…", color = Muted)
+                }
+            } else if (key.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "未设置高德 Key\n请到「设置」填写后才能显示地图并选点",
@@ -222,9 +231,7 @@ private fun RunPage(act: MainActivity) {
                 key(ui.mapEpoch) {
                     val mv = act.mapViewForCompose()
                     if (mv != null) {
-                        DisposableEffect(Unit) {
-                            onDispose { act.releaseMapForCompose() }
-                        }
+                        // 切 tab 时复用地图；更换 Key、清理缓存或退出时释放。
                         AndroidView(factory = { mv }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp)))
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -260,7 +267,8 @@ private fun RunPage(act: MainActivity) {
         }
         Slider(
             value = ui.speedMps,
-            onValueChange = { act.saveSpeed(it.toDouble()) },
+            onValueChange = { act.changeSpeed(it.toDouble()) },
+            onValueChangeFinished = { act.persistSpeed() },
             modifier = Modifier.fillMaxWidth(),
             valueRange = 0f..10f,
             steps = 99,
@@ -304,8 +312,9 @@ private fun AccountPage(act: MainActivity) {
         val ver = ui.version
 
         if (!ui.loggedIn) {
-            var user by remember(ui.loggedIn) { mutableStateOf(ui.userNumber) }
-            var pass by remember(ui.loggedIn) { mutableStateOf("") }
+            // 登录输入放在 RunUiState：切 tab 页面销毁重建后，已输入/已保存的账号不丢
+            val user = ui.loginUser
+            val pass = ui.loginPass
 
             Card(
                 modifier = Modifier
@@ -325,7 +334,7 @@ private fun AccountPage(act: MainActivity) {
 
                 MiuixTextField(
                     value = user,
-                    onValueChange = { user = it },
+                    onValueChange = { ui.loginUser = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp),
@@ -335,7 +344,7 @@ private fun AccountPage(act: MainActivity) {
 
                 MiuixTextField(
                     value = pass,
-                    onValueChange = { pass = it },
+                    onValueChange = { ui.loginPass = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
@@ -462,9 +471,8 @@ private fun AccountPage(act: MainActivity) {
                 }
             }
 
-            LaunchedEffect(ui.loggedIn) {
-                if (ui.loggedIn) act.refreshStats()
-            }
+            // 不再在进入账号页时自动 refreshStats()：账号数据（accountText/today* 等）保留在 RunUiState，
+            // 只在启动、登录成功、上传成功时刷新；页面里的「刷新」按钮仍可手动刷新。
         }
 
         if (ui.schoolDialog) SchoolDialog(act)
@@ -475,21 +483,44 @@ private fun AccountPage(act: MainActivity) {
 @Composable
 private fun SchoolDialog(act: MainActivity) {
     val ui = act.ui
+    // 弹窗退出时自动取消请求。加载与关键词分离，返回时只显示当前输入的匹配项。
+    val scope = rememberCoroutineScope()
+    val input = rememberTextFieldState()
+    val query = input.text.toString().trim()
+    var directory by remember { mutableStateOf(SchoolDirectory.shared.cached) }
+    var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val matches = remember(directory, query) { directory?.search(query) }
+    val missing = directory?.missing ?: 0
+    val message = when {
+        loading -> if (missing == 0) "正在加载学校目录…" else "正在补全学校目录…"
+        failed -> "学校目录获取失败，请检查网络后重试。"
+        query.length < 2 -> "请输入至少 2 个字"
+        matches == null -> "点击搜索加载学校目录"
+        else -> buildString {
+            when {
+                matches.total == 0 && missing > 0 -> append("已加载的学校中暂无匹配")
+                matches.total == 0 -> append("未找到「$query」")
+                else -> append("找到 ${matches.total} 所学校")
+            }
+            if (matches.total > matches.visible.size) append("，仅显示前 ${matches.visible.size} 所，请细化关键词")
+            if (missing > 0) append("；还有 $missing 个省份未加载")
+        }
+    }
     Dialog(onDismissRequest = { ui.schoolDialog = false }) {
         Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
             Column(Modifier.padding(16.dp)) {
                 Text(text = "选择学校", style = MiuixTheme.textStyles.title3)
-                MiuixTextField(
-                    value = ui.schoolKeyword,
-                    onValueChange = { ui.schoolKeyword = it },
+                TextField(
+                    state = input,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp),
                     label = "输入学校名称（至少 2 个字）",
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                 )
                 Text(
-                    text = ui.schoolMsg,
+                    text = message,
                     style = MiuixTheme.textStyles.body2,
                     color = Muted,
                     modifier = Modifier.padding(top = 6.dp),
@@ -508,7 +539,7 @@ private fun SchoolDialog(act: MainActivity) {
                             .heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        ui.schoolResults.forEach { s ->
+                        matches?.visible.orEmpty().forEach { s ->
                             TextButton(
                                 text = s.name + (if (s.province.isEmpty()) "" else "（${s.province}）"),
                                 onClick = { act.pickSchool(s) },
@@ -522,14 +553,35 @@ private fun SchoolDialog(act: MainActivity) {
                         }
                     }
                 }
-                Button(
-                    onClick = { act.searchSchool(ui.schoolKeyword) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    colors = primaryButtonColors(),
-                ) {
-                    Text("搜索学校", style = MiuixTheme.textStyles.button)
+                if (directory == null || missing > 0) {
+                    Button(
+                        enabled = !loading && query.length >= 2,
+                        onClick = {
+                            if (!loading) {
+                                loading = true
+                                failed = false
+                                scope.launch {
+                                    try {
+                                        directory = SchoolDirectory.shared.load()
+                                    } catch (_: IOException) {
+                                        failed = true
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        colors = primaryButtonColors(),
+                    ) {
+                        val label = when {
+                            loading -> "加载中…"
+                            missing > 0 -> "重试未加载的省份"
+                            failed -> "重新加载"
+                            else -> "搜索学校"
+                        }
+                        Text(label, style = MiuixTheme.textStyles.button)
+                    }
                 }
                 TextButton(
                     text = "取消",
@@ -546,6 +598,45 @@ private fun SchoolDialog(act: MainActivity) {
 /* ============================ 设置页 ============================ */
 
 @Composable
+private fun StorageCard(act: MainActivity) {
+    val ui = act.ui
+    var summary by remember { mutableStateOf("正在统计…") }
+    LaunchedEffect(ui.storageRevision) {
+        val usage = withContext(Dispatchers.IO) {
+            runCatching { act.appStorage().measure() }.getOrNull()
+        }
+        fun size(bytes: Long) = Formatter.formatShortFileSize(act, bytes)
+        summary = if (usage == null) "暂时无法统计，请稍后刷新。" else {
+            buildString {
+                append("2D 地图缓存：${size(usage.mapBytes)}")
+                if (usage.legacyBytes > 0) append("\n旧版 3D 地图缓存：${size(usage.legacyBytes)}")
+                append("\n演练及旧更新附件：${size(usage.extraBytes)}")
+            }
+        }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        insideMargin = PaddingValues(16.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SectionTitle("存储空间")
+            Spacer(Modifier.weight(1f))
+            TextButton(text = "刷新", onClick = { ui.storageRevision++ })
+        }
+        Text(summary, style = MiuixTheme.textStyles.body2)
+        Hint("清理新旧地图缓存，不删除账号、路线或高德 Key。再次浏览时需要联网加载地图。")
+        Button(
+            onClick = { act.clearMapCache() },
+            enabled = !ui.mapCacheBusy,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        ) {
+            Text(if (ui.mapCacheBusy) "清理中…" else "清理地图缓存", style = MiuixTheme.textStyles.button)
+        }
+        if (ui.mapCacheMessage.isNotEmpty()) Hint(ui.mapCacheMessage)
+    }
+}
+
+@Composable
 private fun SettingsPage(act: MainActivity) {
     val ui = act.ui
     Column(
@@ -558,111 +649,11 @@ private fun SettingsPage(act: MainActivity) {
     ) {
         PageTitle("设置")
 
-        // 检查更新（GitHub Releases；下载时把 APK 流式写入系统安装会话，同时保存 v4 签名 .idsig）
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            insideMargin = PaddingValues(16.dp),
-        ) {
-            SectionTitle("检查更新")
-            Hint("从 GitHub Releases 检查新版本；下载 APK 时直接流式写入系统安装会话（PackageInstaller），同时下载 v4 签名 .idsig。")
-            Text(
-                text = "当前版本：v" + act.currentVersionName(),
-                style = MiuixTheme.textStyles.body2,
-                color = Muted,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            if (ui.updateMsg.isNotEmpty()) {
-                Text(
-                    text = ui.updateMsg,
-                    style = MiuixTheme.textStyles.body2,
-                    color = Muted,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            if (ui.updateHasNew && ui.updateNotes.isNotEmpty()) {
-                Text(
-                    text = ui.updateNotes,
-                    style = MiuixTheme.textStyles.body2,
-                    color = Muted,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            if (ui.updateBusy && ui.updateStage == "installing") {
-                Text(
-                    text = "下载并写入安装会话：${ui.updateProgress}%",
-                    style = MiuixTheme.textStyles.body2,
-                    color = Muted,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            Button(
-                onClick = { act.checkForUpdate() },
-                enabled = !ui.updateBusy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                colors = primaryButtonColors(),
-            ) {
-                Text(
-                    if (ui.updateBusy && ui.updateStage == "checking") "检查中…" else "检查更新",
-                    style = MiuixTheme.textStyles.button,
-                )
-            }
-            if (ui.updateHasNew && ui.updateCanInstall) {
-                Button(
-                    onClick = { act.installUpdate() },
-                    enabled = !ui.updateBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    colors = primaryButtonColors(),
-                ) {
-                    Text(
-                        if (ui.updateBusy) "安装中…" else "下载并安装 ${ui.updateTag}",
-                        style = MiuixTheme.textStyles.button,
-                    )
-                }
-            }
-        }
-
-        // 高德 Key
-        var keyText by remember { mutableStateOf(ui.mapKey) }
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-                    insideMargin = PaddingValues(16.dp),
-        ) {
-            SectionTitle("高德 Key")
-            Hint("填写你申请的 Android 平台高德 Key（需绑定包名 ${act.packageName} 与下面的签名 SHA1）。保存后立即生效。")
-            MiuixTextField(
-                value = keyText,
-                onValueChange = { keyText = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                label = "高德 Key",
-                singleLine = true,
-            )
-            Button(
-                onClick = { act.saveMapKey(keyText.trim()) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                colors = primaryButtonColors(),
-            ) {
-                Text("保存 Key", style = MiuixTheme.textStyles.button)
-            }
-            Hint("当前签名 SHA1：" + act.signingSha1())
-        }
-
         // 跑步类型
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(top = 6.dp),
                     insideMargin = PaddingValues(16.dp),
         ) {
             SectionTitle("跑步类型")
@@ -704,6 +695,38 @@ private fun SettingsPage(act: MainActivity) {
                 color = Muted,
                 modifier = Modifier.padding(top = 4.dp),
             )
+        }
+
+        // 高德 Key
+        var keyText by remember { mutableStateOf(ui.mapKey) }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+                    insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("高德 Key")
+            Hint("填写你申请的 Android 平台高德 Key（需绑定包名 ${act.packageName} 与下面的签名 SHA1）。保存后立即生效。")
+            MiuixTextField(
+                value = keyText,
+                onValueChange = { keyText = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                label = "高德 Key",
+                singleLine = true,
+            )
+            Button(
+                onClick = { act.saveMapKey(keyText.trim()) },
+                enabled = !ui.mapCacheBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                colors = primaryButtonColors(),
+            ) {
+                Text("保存 Key", style = MiuixTheme.textStyles.button)
+            }
+            Hint("当前签名 SHA1：" + act.signingSha1())
         }
 
         // 学校服务器（高级）
@@ -763,6 +786,77 @@ private fun SettingsPage(act: MainActivity) {
                 colors = primaryButtonColors(),
             ) {
                 Text("保存学校设置", style = MiuixTheme.textStyles.button)
+            }
+        }
+
+        StorageCard(act)
+
+        // 检查更新（GitHub Releases）
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            insideMargin = PaddingValues(16.dp),
+        ) {
+            SectionTitle("检查更新")
+            Hint("从 GitHub Releases 检查新版本。安装包直接交给系统安装，不另存副本。")
+            Text(
+                text = "当前版本：v" + act.currentVersionName(),
+                style = MiuixTheme.textStyles.body2,
+                color = Muted,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            if (ui.updateMsg.isNotEmpty()) {
+                Text(
+                    text = ui.updateMsg,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            if (ui.updateHasNew && ui.updateNotes.isNotEmpty()) {
+                Text(
+                    text = ui.updateNotes,
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (ui.updateBusy && ui.updateStage == "installing") {
+                Text(
+                    text = "下载并写入安装会话：${ui.updateProgress}%",
+                    style = MiuixTheme.textStyles.body2,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Button(
+                onClick = { act.checkForUpdate() },
+                enabled = !ui.updateBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                colors = primaryButtonColors(),
+            ) {
+                Text(
+                    if (ui.updateBusy && ui.updateStage == "checking") "检查中…" else "检查更新",
+                    style = MiuixTheme.textStyles.button,
+                )
+            }
+            if (ui.updateHasNew && ui.updateCanInstall) {
+                Button(
+                    onClick = { act.installUpdate() },
+                    enabled = !ui.updateBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    colors = primaryButtonColors(),
+                ) {
+                    Text(
+                        if (ui.updateBusy) "安装中…" else "下载并安装 ${ui.updateTag}",
+                        style = MiuixTheme.textStyles.button,
+                    )
+                }
             }
         }
 

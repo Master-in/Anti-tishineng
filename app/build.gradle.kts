@@ -18,8 +18,8 @@ android {
         applicationId = "com.anti.tishineng"
         minSdk = 33
         targetSdk = 33
-        versionCode = 31003
-        versionName = "3.1.3"
+        versionCode = 32000
+        versionName = "3.2.0"
         ndk {
             // 现代设备均为 64 位；去掉 armeabi-v7a 可省约 9.7MB
             abiFilters.add("arm64-v8a")
@@ -86,6 +86,10 @@ android {
     }
 
     packaging {
+        // 直接分发 APK：压缩 DEX 以减小下载量；安装后 ART 仍可能展开代码。
+        dex {
+            useLegacyPackaging = true
+        }
         jniLibs {
             useLegacyPackaging = true
         }
@@ -112,6 +116,8 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc05")
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
 
-    // 高德 3D 地图 SDK（本地 jar）
-    implementation(files("libs/3dmap-10.0.600.jar"))
+    // 只使用二维底图和覆盖物；初始居中使用 Android 系统单次定位。
+    implementation("com.amap.api:map2d:6.0.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
