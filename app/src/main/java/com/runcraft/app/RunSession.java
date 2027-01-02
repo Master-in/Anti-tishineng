@@ -25,6 +25,12 @@ public final class RunSession {
     private final java.util.Random rnd = new java.util.Random();
     private double curSpeed = 3.0;
     private double curCadence = 170.0;
+    /** 跑步时速度围绕设定值波动的幅度：±10%。 */
+    private static final double SPEED_SWING = 0.10;
+    /** 每秒速度倍率随机游走的最大步长（±3%，相邻两秒速度变化不超过 3%）。 */
+    private static final double SPEED_WALK_STEP = 0.06;
+    /** 当前速度相对设定值的倍率，始终保持在 [1-SPEED_SWING, 1+SPEED_SWING] 内。 */
+    private double speedFactor = 1.0;
 
     public int seg;
     public double segDist;
@@ -81,6 +87,7 @@ public final class RunSession {
         elapsedSec = 0;
         stepAcc = 0;
         cumSteps = 0;
+        speedFactor = 1.0;
         curSpeed = speedMps;
         curCadence = cadence;
         points.clear();
@@ -92,13 +99,15 @@ public final class RunSession {
         if (!active || paused) {
             return;
         }
-        // 自然速度：起跑前几秒逐渐加速到设定速度，随后在设定速度附近缓慢起伏
-        double target = speedMps;
-        if (elapsedSec < 6) {
-            target = speedMps * (0.55 + 0.075 * elapsedSec);
+        // 自然速度：全程在设定速度的 ±10% 之间平滑随机游走（每秒最多变 ±3%，到边界折返）
+        speedFactor += (rnd.nextDouble() * 2.0 - 1.0) * SPEED_WALK_STEP;
+        if (speedFactor > 1.0 + SPEED_SWING) {
+            speedFactor = 1.0 + SPEED_SWING - (speedFactor - (1.0 + SPEED_SWING));
+        } else if (speedFactor < 1.0 - SPEED_SWING) {
+            speedFactor = 1.0 - SPEED_SWING + ((1.0 - SPEED_SWING) - speedFactor);
         }
-        curSpeed = curSpeed * 0.6 + target * (1.0 + (rnd.nextDouble() - 0.5) * 0.08) * 0.4;
-        curSpeed = Math.max(0.3, Math.min(4.5, curSpeed));
+        speedFactor = Math.max(1.0 - SPEED_SWING, Math.min(1.0 + SPEED_SWING, speedFactor));
+        curSpeed = Math.max(0.3, Math.min(4.5, speedMps * speedFactor));
         double move = curSpeed;
         double moved = 0;
         boolean reached = false;
